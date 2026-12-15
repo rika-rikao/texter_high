@@ -111,6 +111,7 @@
   let isSelectLocked = false;
   let selectAnchor = null;
   let selectFocus = null;
+  let pendingSelectionSnapshot = null;
 
   // スクロール連動選択用
   let lastScrollTop = 0;
@@ -944,23 +945,50 @@
   // 6. 選択ロック・上下左右移動・スクロール連動
   // ==========================================
   function toggleSelectLock() {
+    const snap = pendingSelectionSnapshot;
+    pendingSelectionSnapshot = null;
+
+    const start = snap ? snap.start : editor.selectionStart;
+    const end = snap ? snap.end : editor.selectionEnd;
+    const dir = snap ? snap.dir : (editor.selectionDirection || 'forward');
+    const savedScroll = snap ? snap.scrollTop : editor.scrollTop;
+
     isSelectLocked = !isSelectLocked;
     btnSelectLock.classList.toggle('active', isSelectLocked);
+    editor.classList.toggle('select-locked', isSelectLocked);
+
     if (isSelectLocked) {
-      if (editor.selectionDirection === 'backward') {
-        selectAnchor = editor.selectionEnd;
-        selectFocus = editor.selectionStart;
+      if (dir === 'backward') {
+        selectAnchor = end;
+        selectFocus = start;
       } else {
-        selectAnchor = editor.selectionStart;
-        selectFocus = editor.selectionEnd;
+        selectAnchor = start;
+        selectFocus = end;
       }
-      lastScrollTop = editor.scrollTop;
+      lastScrollTop = savedScroll;
       scrollDeltaAcc = 0;
     } else {
       selectAnchor = null;
       selectFocus = null;
       scrollDeltaAcc = 0;
     }
+
+    // すぐにボタンのフォーカスを外し、元の選択範囲を保ったままエディタへフォーカスを移す
+    btnSelectLock.blur();
+    suppressScrollSelection = true;
+    editor.focus({ preventScroll: true });
+    editor.setSelectionRange(start, end, dir);
+    editor.scrollTop = savedScroll;
+    syncHighlightScroll();
+
+    requestAnimationFrame(() => {
+      editor.setSelectionRange(start, end, dir);
+      editor.scrollTop = savedScroll;
+      syncHighlightScroll();
+      suppressScrollSelection = false;
+      renderHighlight();
+      updateStatusBar();
+    });
   }
 
   function resetSelectLock() {
@@ -969,6 +997,7 @@
     selectFocus = null;
     scrollDeltaAcc = 0;
     btnSelectLock.classList.remove('active');
+    editor.classList.remove('select-locked');
   }
 
   function applyLockRange(newFocus, preserveScroll = false) {
@@ -2338,8 +2367,23 @@
   });
   window.addEventListener('pagehide', saveWorkspaceImmediate);
 
+  // タップ/クリックでフォーカスが移る前に現在の選択範囲を退避（選択中文字列の維持用）
+  btnSelectLock.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); // タップ時にeditorの選択解除やボタンへの不要なフォーカス移動を抑止
+    pendingSelectionSnapshot = {
+      start: editor.selectionStart,
+      end: editor.selectionEnd,
+      dir: editor.selectionDirection || 'forward',
+      scrollTop: editor.scrollTop
+    };
+  });
+
   mainToolbar.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
+    if (btn === btnSelectLock) {
+      btnSelectLock.blur();
+      return;
+    }
     if (btn && !btn.disabled) {
       btn.focus();
     }
