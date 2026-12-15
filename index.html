@@ -13,7 +13,7 @@
 <body>
   <div id="app" class="app-container">
     <!-- タブバー -->
-    <header class="tab-bar-wrapper">
+    <header id="tabBarWrapper" class="tab-bar-wrapper">
       <div id="tabBar" class="tab-bar" role="tablist"></div>
       <button id="btnNewTab" class="icon-btn tab-add-btn" title="新しいタブ">＋</button>
     </header>
@@ -26,7 +26,7 @@
       </div>
       <div class="toolbar-divider"></div>
       <div class="toolbar-group">
-        <button id="btnSelectLock" class="tool-btn toggle-btn" title="選択ロック (移動やスクロールで選択範囲を変動)">🔒️選択中</button>
+        <button id="btnSelectLock" class="tool-btn toggle-btn" title="選択ロック (移動やスクロールで選択範囲を変動)">選択中🔒️</button>
         <button id="btnSelectAll" class="tool-btn" title="全選択">全選択</button>
       </div>
       <div class="toolbar-divider"></div>
@@ -98,8 +98,10 @@
     </footer>
   </div>
 
-  <!-- コンテキストメニュー（右クリック・長押し） -->
+  <!-- エディタ用コンテキストメニュー（右クリック・長押し） -->
   <div id="contextMenu" class="context-menu hidden" role="menu">
+    <button type="button" class="ctx-item" id="ctxToggleSelectLock" data-action="toggleSelectLock">選択中🔒️</button>
+    <div class="ctx-divider"></div>
     <button type="button" class="ctx-item" data-action="copy">コピー</button>
     <button type="button" class="ctx-item" data-action="cut">切り取り</button>
     <button type="button" class="ctx-item" data-action="paste">貼り付け</button>
@@ -123,6 +125,15 @@
     <button type="button" class="ctx-item" data-action="setSearch">検索対象にする</button>
     <button type="button" class="ctx-item" data-action="setReplaceFrom">置換元にセット</button>
     <button type="button" class="ctx-item" data-action="setReplaceTo">置換先にセット</button>
+  </div>
+
+  <!-- タブ欄用コンテキストメニュー（右クリック・長押し） -->
+  <div id="tabContextMenu" class="context-menu hidden" role="menu">
+    <button type="button" class="ctx-item" data-tab-action="newTab">＋ 新しいタブを追加</button>
+    <button type="button" class="ctx-item" id="tabCtxSave" data-tab-action="saveTab">💾 タブを保存</button>
+    <button type="button" class="ctx-item" data-tab-action="saveZip">📦 複数タブをZIP保存</button>
+    <div class="ctx-divider"></div>
+    <button type="button" class="ctx-item danger" id="tabCtxClose" data-tab-action="closeTab">✕ このタブを閉じる</button>
   </div>
 
   <!-- IME・Mozcオフライン漢字変換モーダル -->
