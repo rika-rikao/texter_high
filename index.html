@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#1e1e2e" />
+  <title>JotaPWA Editor</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app" class="app-container">
+    <!-- タブバー -->
+    <header class="tab-bar-wrapper">
+      <div id="tabBar" class="tab-bar" role="tablist"></div>
+      <button id="btnNewTab" class="icon-btn tab-add-btn" title="新しいタブ">＋</button>
+    </header>
+
+    <!-- メインツールバー -->
+    <div id="mainToolbar" class="toolbar" role="toolbar" aria-label="エディタメニュー">
+      <div class="toolbar-group">
+        <button id="btnUndo" class="tool-btn" title="元に戻す (Undo)" disabled>↶</button>
+        <button id="btnRedo" class="tool-btn" title="やり直す (Redo)" disabled>↷</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group">
+        <button id="btnSelectLock" class="tool-btn toggle-btn" title="選択ロック (移動やスクロールで選択範囲を変動)">🔒選択</button>
+        <button id="btnSelectAll" class="tool-btn" title="全選択">全選択</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group">
+        <button id="btnMoveLeft" class="tool-btn" title="左へ移動">←</button>
+        <button id="btnMoveUp" class="tool-btn" title="上へ移動">↑</button>
+        <button id="btnMoveDown" class="tool-btn" title="下へ移動">↓</button>
+        <button id="btnMoveRight" class="tool-btn" title="右へ移動">→</button>
+        <button id="btnTop" class="tool-btn" title="最上部へ">⤒上</button>
+        <button id="btnBottom" class="tool-btn" title="最下部へ">⤓下</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group">
+        <button id="btnWrapToggle" class="tool-btn toggle-btn active" title="文字列の折返し ON/OFF">↩折返</button>
+        <button id="btnFormatIndent" class="tool-btn" title="コードの行頭揃え (自動インデント整形)">↹揃え</button>
+        <button id="btnSearchToggle" class="tool-btn toggle-btn" title="検索・置換">🔍検索</button>
+        <button id="btnSaveModal" class="tool-btn primary-btn" title="保存 / ZIPまとめ保存">💾保存</button>
+        <button id="btnTheme" class="tool-btn" title="テーマ切替">🌓</button>
+      </div>
+    </div>
+
+    <!-- 検索・置換パネル -->
+    <section id="searchPanel" class="search-panel hidden">
+      <div class="search-row">
+        <input id="searchInput" type="text" placeholder="検索（置換元）..." autocomplete="off" />
+        <span id="searchCount" class="search-count">0/0</span>
+        <button id="btnFindPrev" class="tool-btn small-btn" title="前を検索">▲</button>
+        <button id="btnFindNext" class="tool-btn small-btn" title="次を検索">▼</button>
+        <button id="btnCaseSensitive" class="tool-btn small-btn toggle-btn" title="大文字・小文字を区別">Aa</button>
+        <button id="btnRegex" class="tool-btn small-btn toggle-btn" title="正規表現">.*</button>
+        <button id="btnCloseSearch" class="tool-btn small-btn" title="閉じる">✕</button>
+      </div>
+      <div class="search-row">
+        <input id="replaceInput" type="text" placeholder="置換先..." autocomplete="off" />
+        <button id="btnReplaceOne" class="tool-btn small-btn">置換</button>
+        <button id="btnReplaceAll" class="tool-btn small-btn">すべて置換</button>
+      </div>
+    </section>
+
+    <!-- エディタ領域（ハイライト背面レイヤー＋テキストエリア＋高速スクロールバー） -->
+    <main class="editor-wrapper">
+      <div class="editor-surface">
+        <pre id="editorHighlight" class="editor-layer editor-highlight" aria-hidden="true"></pre>
+        <textarea
+          id="editor"
+          class="editor-layer editor-textarea"
+          spellcheck="false"
+          autocapitalize="off"
+          autocomplete="off"
+          autocorrect="off"
+          placeholder="ここにテキストを入力..."
+        ></textarea>
+      </div>
+
+      <!-- 高速スクロールバー -->
+      <div id="fastScrollTrack" class="fast-scroll-track" title="ドラッグで高速スクロール">
+        <div id="fastScrollThumb" class="fast-scroll-thumb"></div>
+      </div>
+      <div id="fastScrollTooltip" class="fast-scroll-tooltip hidden">0% (1行目)</div>
+    </main>
+
+    <!-- ステータスバー -->
+    <footer class="status-bar">
+      <span id="statusCursor">行:1 列:1</span>
+      <span id="statusSelection"></span>
+      <span id="statusLength">0文字</span>
+      <span id="statusWrap">折返:ON</span>
+      <span id="statusLang" class="status-lang" title="推定された言語・拡張子">Plain Text (.txt)</span>
+    </footer>
+  </div>
+
+  <!-- コンテキストメニュー（右クリック・長押し） -->
+  <div id="contextMenu" class="context-menu hidden" role="menu">
+    <button type="button" class="ctx-item" data-action="copy">コピー</button>
+    <button type="button" class="ctx-item" data-action="cut">切り取り</button>
+    <button type="button" class="ctx-item" data-action="paste">貼り付け</button>
+    <div class="ctx-submenu-wrapper">
+      <button type="button" class="ctx-item ctx-has-sub" data-action="toggleTransform">変換 ▸</button>
+      <div id="transformSubmenu" class="ctx-submenu hidden">
+        <button type="button" class="ctx-item" data-transform="ime">漢字 / IME変換 (Mozc)...</button>
+        <button type="button" class="ctx-item" data-transform="romaji2hira">ローマ字 → ひらがな</button>
+        <button type="button" class="ctx-item" data-transform="katakana">ひらがな → カタカナ</button>
+        <button type="button" class="ctx-item" data-transform="hiragana">カタカナ → ひらがな</button>
+        <button type="button" class="ctx-item" data-transform="halfwidth">全角 → 半角</button>
+        <button type="button" class="ctx-item" data-transform="fullwidth">半角 → 全角</button>
+        <button type="button" class="ctx-item" data-transform="upper">大文字 (ABC)</button>
+        <button type="button" class="ctx-item" data-transform="lower">小文字 (abc)</button>
+        <button type="button" class="ctx-item" data-transform="trim">前後空白を削除</button>
+      </div>
+    </div>
+    <button type="button" class="ctx-item" data-action="formatIndent">行頭揃え (インデント)</button>
+    <button type="button" class="ctx-item danger" data-action="delete">削除</button>
+    <div class="ctx-divider"></div>
+    <button type="button" class="ctx-item" data-action="setSearch">検索対象にする</button>
+    <button type="button" class="ctx-item" data-action="setReplaceFrom">置換元にセット</button>
+    <button type="button" class="ctx-item" data-action="setReplaceTo">置換先にセット</button>
+  </div>
+
+  <!-- IME・Mozcオフライン漢字変換モーダル -->
+  <div id="imeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>漢字 / Mozcオフライン変換</h2>
+        <button id="btnCloseImeModal" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="imeInput">変換テキスト（直接IME編集も可）</label>
+          <input id="imeInput" type="text" />
+        </div>
+
+        <div id="imeCandidatesSection" class="form-group">
+          <label id="imeStatusLabel">変換候補</label>
+          <div id="imeSegments" class="ime-segments"></div>
+        </div>
+
+        <!-- Mozc オフライン辞書管理 -->
+        <details id="mozcSettingsBox" class="mozc-box">
+          <summary>Mozcオフライン辞書設定（状態: <span id="mozcDictBadge">確認中...</span>）</summary>
+          <div class="mozc-panel">
+            <p class="mozc-desc">
+              GitHub（google/mozc）から辞書を取得してIndexedDBに保存するか、手元の <code>dictionary00.txt</code> 等を読み込むと完全オフラインで漢字変換できます。
+            </p>
+            <div class="mozc-btn-grid">
+              <button id="btnFetchMozcLite" type="button" class="action-btn">標準辞書を取得 (約5万語)</button>
+              <button id="btnFetchMozcFull" type="button" class="action-btn">全辞書を取得 (約30万語)</button>
+              <label class="action-btn file-label">
+                ファイルから読込 (.txt)
+                <input id="mozcFileInput" type="file" accept=".txt,.tsv" multiple hidden />
+              </label>
+              <button id="btnClearMozc" type="button" class="action-btn danger-btn">辞書を削除</button>
+            </div>
+            <div id="mozcProgress" class="mozc-progress hidden"></div>
+          </div>
+        </details>
+
+        <div class="modal-actions">
+          <button id="btnImeConvertMozc" type="button" class="action-btn">Mozc辞書で再変換</button>
+          <button id="btnImeConvertOnline" type="button" class="action-btn">オンライン候補</button>
+          <button id="btnImeApply" type="button" class="action-btn primary">エディタに反映</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 保存＆ZIPまとめ保存モーダル -->
+  <div id="saveModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>ファイルの保存</h2>
+        <button id="btnCloseModal" class="icon-btn">✕</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button id="modeSingle" class="modal-tab-btn active">現在のタブを保存</button>
+        <button id="modeZip" class="modal-tab-btn">複数タブをZIP保存</button>
+      </div>
+
+      <!-- 単体保存ビュー -->
+      <div id="singleSaveView" class="modal-body">
+        <div class="form-group">
+          <label for="singleFilename">ファイル名（推定拡張子を自動候補表示）</label>
+          <input id="singleFilename" type="text" />
+        </div>
+        <div class="form-group">
+          <label>拡張子候補（クリックで反映）</label>
+          <div id="extSuggestions" class="ext-chips"></div>
+        </div>
+        <div class="modal-actions">
+          <button id="btnDownloadSingle" class="action-btn primary">ダウンロード保存</button>
+        </div>
+      </div>
+
+      <!-- ZIPまとめ保存ビュー -->
+      <div id="zipSaveView" class="modal-body hidden">
+        <div class="form-group">
+          <label for="zipFilename">ZIPファイル名</label>
+          <input id="zipFilename" type="text" value="workspace_backup.zip" />
+        </div>
+        <div class="zip-list-header">
+          <span>保存するタブを選択（ファイル名編集可）</span>
+          <div>
+            <button id="btnZipSelectAll" class="text-btn">全選択</button>
+            <button id="btnZipDeselectAll" class="text-btn">全解除</button>
+          </div>
+        </div>
+        <div id="zipTabList" class="zip-tab-list"></div>
+        <div class="modal-actions">
+          <button id="btnDownloadZip" class="action-btn primary">選択したタブをZIPで保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
