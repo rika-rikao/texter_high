@@ -58,8 +58,16 @@
   const ctxToggleSelectLock = document.getElementById('ctxToggleSelectLock');
   const transformSubmenu = document.getElementById('transformSubmenu');
   const tabContextMenu = document.getElementById('tabContextMenu');
+  const tabCtxRename = document.getElementById('tabCtxRename');
   const tabCtxSave = document.getElementById('tabCtxSave');
   const tabCtxClose = document.getElementById('tabCtxClose');
+
+  // タブ名変更モーダルUI
+  const renameTabModal = document.getElementById('renameTabModal');
+  const btnCloseRenameModal = document.getElementById('btnCloseRenameModal');
+  const renameTabInput = document.getElementById('renameTabInput');
+  const btnRenameResetAuto = document.getElementById('btnRenameResetAuto');
+  const btnRenameApply = document.getElementById('btnRenameApply');
 
   // IME・Mozc変換モーダルUI
   const imeModal = document.getElementById('imeModal');
@@ -127,6 +135,7 @@
   let lastContextPoint = { x: 0, y: 0 };
   let lastTabContextPoint = { x: 0, y: 0 };
   let contextTargetTabId = null;
+  let renameTargetTabId = null;
   let longPressTimer = null;
   let tabLongPressTimer = null;
   let touchStartPos = { x: 0, y: 0 };
@@ -725,12 +734,13 @@
   }
 
   // ==========================================
-  // 4. タブ管理
+  // 4. タブ管理（手動リネーム対応）
   // ==========================================
   function createTabObject(title, content = '') {
     return {
       id: 'tab_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
       title,
+      isCustomTitle: false,
       content,
       selectionStart: 0,
       selectionEnd: 0,
@@ -751,6 +761,11 @@
     return firstLine.slice(0, 18) + (firstLine.length > 18 ? '…' : '');
   }
 
+  function getTabDisplayTitle(tab) {
+    if (tab.isCustomTitle && tab.title) return tab.title;
+    return tab.content.trim() ? deriveTabTitle(tab) : tab.title;
+  }
+
   function renderTabs() {
     tabBar.innerHTML = '';
     tabs.forEach((tab) => {
@@ -759,10 +774,11 @@
       el.role = 'tab';
       el.dataset.tabId = tab.id;
 
+      const displayTitle = getTabDisplayTitle(tab);
       const titleSpan = document.createElement('span');
       titleSpan.className = 'tab-title';
-      titleSpan.textContent = tab.content.trim() ? deriveTabTitle(tab) : tab.title;
-      titleSpan.title = tab.title;
+      titleSpan.textContent = displayTitle;
+      titleSpan.title = displayTitle;
 
       const closeBtn = document.createElement('span');
       closeBtn.className = 'tab-close';
@@ -831,7 +847,7 @@
     const target = tabs[idx];
     const currentText = id === activeTabId ? editor.value : target.content;
     if (currentText.length > 0) {
-      if (!confirm(`「${deriveTabTitle(target)}」を閉じますか？`)) return;
+      if (!confirm(`「${getTabDisplayTitle(target)}」を閉じますか？`)) return;
     }
 
     if (tabs.length === 1) {
@@ -862,6 +878,44 @@
     updateStatusBar();
     updateFastScrollbar();
     scheduleSave();
+  }
+
+  function openRenameModal(tabId) {
+    renameTargetTabId = tabId || activeTabId;
+    const target = tabs.find((t) => t.id === renameTargetTabId);
+    if (!target) return;
+
+    renameTabInput.value = getTabDisplayTitle(target);
+    renameTabModal.classList.remove('hidden');
+    setTimeout(() => {
+      renameTabInput.focus();
+      renameTabInput.select();
+    }, 50);
+  }
+
+  function applyTabRename() {
+    const target = tabs.find((t) => t.id === renameTargetTabId);
+    const nextName = renameTabInput.value.trim();
+    if (target && nextName) {
+      target.title = nextName;
+      target.isCustomTitle = true;
+      renderTabs();
+      saveWorkspaceImmediate();
+    }
+    renameTabModal.classList.add('hidden');
+  }
+
+  function resetTabRenameAuto() {
+    const target = tabs.find((t) => t.id === renameTargetTabId);
+    if (target) {
+      target.isCustomTitle = false;
+      if (!target.title || target.title.trim() === '') {
+        target.title = `メモ ${tabCounter++}`;
+      }
+      renderTabs();
+      saveWorkspaceImmediate();
+    }
+    renameTabModal.classList.add('hidden');
   }
 
   // ==========================================
@@ -1392,7 +1446,6 @@
     hideTabContextMenu();
     lastContextPoint = { x, y };
 
-    // コンテキストメニューを開く瞬間の選択範囲を退避（メニュー内クリック時の選択ロスト防止）
     pendingSelectionSnapshot = {
       start: editor.selectionStart,
       end: editor.selectionEnd,
@@ -1426,12 +1479,15 @@
     lastTabContextPoint = { x, y };
     contextTargetTabId = targetTabId || null;
 
+    const effectiveTab = tabs.find((t) => t.id === (contextTargetTabId || activeTabId)) || getActiveTab();
+    const label = effectiveTab ? getTabDisplayTitle(effectiveTab) : '';
+
     if (contextTargetTabId) {
-      const targetTab = tabs.find((t) => t.id === contextTargetTabId);
-      const label = targetTab ? (targetTab.content.trim() ? deriveTabTitle(targetTab) : targetTab.title) : '';
+      tabCtxRename.textContent = `✏️ 「${label}」の名前を変更`;
       tabCtxSave.textContent = `💾 「${label}」を保存`;
       tabCtxClose.disabled = false;
     } else {
+      tabCtxRename.textContent = '✏️ 現在のタブ名を変更';
       tabCtxSave.textContent = '💾 現在のタブを保存';
       tabCtxClose.disabled = true;
     }
@@ -1727,6 +1783,9 @@
       case 'newTab':
         addNewTab();
         break;
+      case 'renameTab':
+        openRenameModal(contextTargetTabId || activeTabId);
+        break;
       case 'saveTab':
         if (contextTargetTabId && contextTargetTabId !== activeTabId) {
           switchTab(contextTargetTabId);
@@ -1741,6 +1800,22 @@
           closeTab(contextTargetTabId);
         }
         break;
+    }
+  });
+
+  // タブ名変更モーダル操作
+  btnCloseRenameModal.addEventListener('click', () => renameTabModal.classList.add('hidden'));
+  renameTabModal.addEventListener('click', (e) => {
+    if (e.target === renameTabModal) renameTabModal.classList.add('hidden');
+  });
+  btnRenameApply.addEventListener('click', applyTabRename);
+  btnRenameResetAuto.addEventListener('click', resetTabRenameAuto);
+  renameTabInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyTabRename();
+    } else if (e.key === 'Escape') {
+      renameTabModal.classList.add('hidden');
     }
   });
 
@@ -2091,7 +2166,11 @@
   function suggestFilenameForTab(tab) {
     const content = tab.id === activeTabId ? editor.value : tab.content;
     const detected = detectLanguageAndExt(content);
-    const base = sanitizeFilenameBase(tab.content.trim() ? deriveTabTitle(tab).replace(/…$/, '') : tab.title);
+    const rawName = (tab.isCustomTitle && tab.title)
+      ? tab.title
+      : (tab.content.trim() ? deriveTabTitle(tab).replace(/…$/, '') : tab.title);
+    let base = sanitizeFilenameBase(rawName);
+    base = base.replace(new RegExp('\\.' + detected.ext + '$', 'i'), '') || base;
     return {
       filename: `${base}.${detected.ext}`,
       detected
