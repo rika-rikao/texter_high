@@ -8,6 +8,7 @@
   --accent: #89b4fa;
   --accent-text: #11111b;
   --selection-bg: rgba(137, 180, 250, 0.38);
+  --caret-locked: #f9e2af;
   --danger: #f38ba8;
   --border: #313244;
   --scrollbar-thumb: rgba(137, 180, 250, 0.45);
@@ -34,6 +35,7 @@
   --accent: #2563eb;
   --accent-text: #ffffff;
   --selection-bg: rgba(37, 99, 235, 0.26);
+  --caret-locked: #e11d48;
   --danger: #dc2626;
   --border: #d1d5db;
   --scrollbar-thumb: rgba(37, 99, 235, 0.35);
@@ -344,6 +346,9 @@ html, body {
   resize: none;
   overflow-y: auto;
   overflow-x: hidden;
+}
+.editor-textarea.select-locked {
+  caret-color: var(--caret-locked);
 }
 .editor-textarea.no-wrap {
   overflow-x: auto;
