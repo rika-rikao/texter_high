@@ -46,6 +46,7 @@
   const jumpModal = document.getElementById('jumpModal');
   const jumpLineInput = document.getElementById('jumpLineInput');
   const jumpLineRange = document.getElementById('jumpLineRange');
+  const jumpPreview = document.getElementById('jumpPreview');
   const btnOverwriteSave = document.getElementById('btnOverwriteSave');
   const saveNote = document.getElementById('saveNote');
 
@@ -875,6 +876,29 @@
     updateFastScrollbar();
   }
 
+  function updateJumpPreview() {
+    const lines = editor.value.split('\n');
+    const n = parseInt(jumpLineInput.value, 10);
+    if (!Number.isFinite(n)) {
+      jumpPreview.innerHTML = '<div class="jump-preview-empty">行番号を入力してください</div>';
+      return;
+    }
+    const target = Math.min(Math.max(1, n), lines.length);
+    const from = Math.max(1, target - 2);
+    const to = Math.min(lines.length, target + 2);
+    const digits = String(lines.length).length;
+    let html = '';
+    for (let i = from; i <= to; i++) {
+      const text = lines[i - 1] || '';
+      const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      html += `<div class="jump-preview-line${i === target ? ' target' : ''}"><span class="jump-preview-num">${String(i).padStart(digits, ' ')}</span><span class="jump-preview-text">${escaped || ' '}</span></div>`;
+    }
+    if (n !== target) {
+      html += `<div class="jump-preview-note">${n}行目は範囲外のため、${target}行目へジャンプします</div>`;
+    }
+    jumpPreview.innerHTML = html;
+  }
+
   function openJumpModal() {
     const total = editor.value.split('\n').length;
     const { lineIdx } = getLineAndCol(editor.value, editor.selectionEnd);
@@ -882,6 +906,7 @@
     jumpLineInput.max = total;
     jumpLineInput.value = lineIdx + 1;
     jumpModal.classList.remove('hidden');
+    updateJumpPreview();
     setTimeout(() => { jumpLineInput.focus(); jumpLineInput.select(); }, 50);
   }
 
@@ -2900,7 +2925,8 @@
     const detected = detectLanguageAndExt(val);
     const activeTab = getActiveTab();
     const fileExt = activeTab && activeTab.fileName ? (activeTab.fileName.match(/\.([^.]+)$/) || [])[1] : null;
-    statusLang.textContent = fileExt ? `.${fileExt}` : `${detected.label} (.${detected.ext})`;
+    statusLang.textContent = fileExt ? `.${fileExt}` : `.${detected.ext}`;
+    statusLang.title = fileExt ? `拡張子 .${fileExt}` : `推定: ${detected.label} (.${detected.ext})`;
     if (statusFile) {
       const lockMark = isSelectLocked ? '選択中🔒️ ' : '';
       statusFile.textContent = lockMark + (activeTab && activeTab.fileName
@@ -3320,6 +3346,7 @@
   jumpModal.addEventListener('click', (e) => {
     if (e.target === jumpModal) closeJumpModal();
   });
+  jumpLineInput.addEventListener('input', updateJumpPreview);
   jumpLineInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); doJumpFromModal(); }
     if (e.key === 'Escape') closeJumpModal();
@@ -3348,9 +3375,34 @@
   document.addEventListener('contextmenu', (e) => {
     if (!e.target.closest('input, textarea')) e.preventDefault();
   });
+  document.addEventListener('selectstart', (e) => {
+    if (!e.target.closest('input, textarea')) e.preventDefault();
+  });
 
   // メニューバー（Windowsソフト風）
   const menuBar = document.getElementById('menuBar');
+  function clampMenuDropdown(dropdown) {
+    dropdown.style.left = '0px';
+    const vv = window.visualViewport;
+    const vpWidth = vv ? vv.width : window.innerWidth;
+    const vpHeight = vv ? vv.height : window.innerHeight;
+    const rect = dropdown.getBoundingClientRect();
+    if (rect.right > vpWidth - 8) {
+      dropdown.style.left = (vpWidth - 8 - rect.right) + 'px';
+    }
+    if (rect.left < 8) {
+      dropdown.style.left = (parseFloat(dropdown.style.left || 0) + (8 - rect.left)) + 'px';
+    }
+    dropdown.style.maxHeight = Math.max(120, vpHeight - rect.top - 8) + 'px';
+  }
+  function openMenuDropdown(menu) {
+    const dropdown = menu.querySelector('.menu-dropdown');
+    const title = menu.querySelector('.menu-title');
+    refreshMenuState();
+    dropdown.classList.remove('hidden');
+    title.classList.add('open');
+    clampMenuDropdown(dropdown);
+  }
   function closeMenus() {
     menuBar.querySelectorAll('.menu-dropdown').forEach((d) => d.classList.add('hidden'));
     menuBar.querySelectorAll('.menu-title').forEach((t) => t.classList.remove('open'));
@@ -3373,20 +3425,14 @@
       e.stopPropagation();
       const wasOpen = !dropdown.classList.contains('hidden');
       closeMenus();
-      if (!wasOpen) {
-        refreshMenuState();
-        dropdown.classList.remove('hidden');
-        title.classList.add('open');
-      }
+      if (!wasOpen) openMenuDropdown(menu);
     });
     title.addEventListener('pointerenter', (e) => {
       if (e.pointerType !== 'mouse') return;
       const anyOpen = menuBar.querySelector('.menu-dropdown:not(.hidden)');
       if (anyOpen && dropdown.classList.contains('hidden')) {
         closeMenus();
-        refreshMenuState();
-        dropdown.classList.remove('hidden');
-        title.classList.add('open');
+        openMenuDropdown(menu);
       }
     });
   });
