@@ -1106,3 +1106,19 @@ html, body {
 @media (orientation: landscape) and (max-height: 620px) {
   .line-gutter { font-size: 14px; }
 }
+
+/* 長押し時のOS標準メニュー（iOSのコールアウト／Androidのコンテキストメニュー）抑制 */
+.menu-bar,
+.tab-bar-wrapper,
+.toolbar,
+.cursor-bar,
+.status-bar,
+.line-gutter,
+.context-menu,
+.menu-dropdown,
+button {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}

@@ -3343,6 +3343,12 @@
   }
   applyToolbarVisibility();
 
+  // OS標準コンテキストメニューの抑制（入力欄以外）。
+  // タブ／エディタの自前メニューは各ハンドラ側で表示する
+  document.addEventListener('contextmenu', (e) => {
+    if (!e.target.closest('input, textarea')) e.preventDefault();
+  });
+
   // メニューバー（Windowsソフト風）
   const menuBar = document.getElementById('menuBar');
   function closeMenus() {
