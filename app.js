@@ -3,7 +3,7 @@
 
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
-  const DB_VERSION = 2;
+  const DB_VERSION = 3;
 
   const MOZC_RAW_BASE = 'https://raw.githubusercontent.com/google/mozc/master/src/data/dictionary_oss/';
   const MOZC_FILES_LITE = ['dictionary00.txt'];
@@ -34,6 +34,20 @@
   const btnSearchToggle = document.getElementById('btnSearchToggle');
   const btnSaveModal = document.getElementById('btnSaveModal');
   const btnTheme = document.getElementById('btnTheme');
+  const btnOpenFile = document.getElementById('btnOpenFile');
+  const fileOpenInput = document.getElementById('fileOpenInput');
+  const dropOverlay = document.getElementById('dropOverlay');
+  const toastEl = document.getElementById('toast');
+  const statusFile = document.getElementById('statusFile');
+  const cursorBar = document.getElementById('cursorBar');
+  const btnSelectLockBar = document.getElementById('btnSelectLockBar');
+  const lineGutter = document.getElementById('lineGutter');
+  const lineGutterInner = document.getElementById('lineGutterInner');
+  const jumpModal = document.getElementById('jumpModal');
+  const jumpLineInput = document.getElementById('jumpLineInput');
+  const jumpLineRange = document.getElementById('jumpLineRange');
+  const btnOverwriteSave = document.getElementById('btnOverwriteSave');
+  const saveNote = document.getElementById('saveNote');
 
   // 検索・置換UI
   const searchPanel = document.getElementById('searchPanel');
@@ -168,6 +182,9 @@
         if (!database.objectStoreNames.contains('mozcDict')) {
           database.createObjectStore('mozcDict', { keyPath: 'prefix' });
         }
+        if (!database.objectStoreNames.contains('inbox')) {
+          database.createObjectStore('inbox', { keyPath: 'id', autoIncrement: true });
+        }
       };
       req.onsuccess = (e) => resolve(e.target.result);
       req.onerror = (e) => reject(e.target.error);
@@ -198,7 +215,7 @@
       }
 
       if (data && Array.isArray(data.tabs) && data.tabs.length > 0) {
-        tabs = data.tabs;
+        tabs = data.tabs.map(normalizeTab);
         activeTabId = data.activeTabId || tabs[0].id;
         tabCounter = data.tabCounter || tabs.length + 1;
         return;
@@ -212,7 +229,7 @@
       if (ls) {
         const parsed = JSON.parse(ls);
         if (parsed && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
-          tabs = parsed.tabs;
+          tabs = parsed.tabs.map(normalizeTab);
           activeTabId = parsed.activeTabId || tabs[0].id;
           tabCounter = parsed.tabCounter || tabs.length + 1;
           return;
@@ -641,6 +658,9 @@
   function syncHighlightScroll() {
     editorHighlight.scrollTop = editor.scrollTop;
     editorHighlight.scrollLeft = editor.scrollLeft;
+    if (lineGutterInner) {
+      lineGutterInner.style.transform = `translateY(${-editor.scrollTop}px)`;
+    }
   }
 
   function renderHighlight() {
@@ -731,17 +751,196 @@
 
     editorHighlight.innerHTML = out.join('');
     syncHighlightScroll();
+    maybeScheduleLineNumbers();
+  }
+
+  // ==========================================
+  // 3.5 行番号ガター（折返し行の高さに追随）
+  // ==========================================
+  let showLineNumbers = localStorage.getItem('jota_pwa_linenumbers') !== '0';
+  let lineOffsets = [];
+  let gutterCache = { text: null, width: 0, wrap: null };
+  let gutterTimer = null;
+  let lastCurrentLine = -1;
+  let gutterMirror = null;
+
+  function maybeScheduleLineNumbers() {
+    if (!showLineNumbers) return;
+    if (gutterCache.text === editor.value && gutterCache.width === editor.clientWidth && gutterCache.wrap === isWordWrap) return;
+    if (gutterTimer) clearTimeout(gutterTimer);
+    gutterTimer = setTimeout(renderLineNumbers, 60);
+  }
+
+  function renderLineNumbers() {
+    if (!showLineNumbers) return;
+    const text = editor.value;
+    const lines = text.split('\n');
+    const style = getComputedStyle(editor);
+    const lineHeight = parseFloat(style.lineHeight) || 23.25;
+    const padTop = parseFloat(style.paddingTop) || 0;
+    const padLeft = parseFloat(style.paddingLeft) || 0;
+    const padRight = parseFloat(style.paddingRight) || 0;
+
+    const digits = String(lines.length).length;
+    lineGutter.style.width = `calc(${digits}ch + 18px)`;
+
+    const contentWidth = Math.max(40, editor.clientWidth - padLeft - padRight);
+    let heights;
+    if (lines.length <= 4000) {
+      if (!gutterMirror) {
+        gutterMirror = document.createElement('div');
+        gutterMirror.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;';
+        document.body.appendChild(gutterMirror);
+      }
+      gutterMirror.style.width = contentWidth + 'px';
+      gutterMirror.style.font = style.font;
+      gutterMirror.style.lineHeight = style.lineHeight;
+      gutterMirror.style.letterSpacing = style.letterSpacing;
+      gutterMirror.style.whiteSpace = isWordWrap ? 'pre-wrap' : 'pre';
+      gutterMirror.style.overflowWrap = 'break-word';
+      gutterMirror.style.wordBreak = 'normal';
+      gutterMirror.style.tabSize = '2';
+      gutterMirror.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      lines.forEach((line) => {
+        const d = document.createElement('div');
+        d.textContent = line || '\u200b';
+        frag.appendChild(d);
+      });
+      gutterMirror.appendChild(frag);
+      heights = Array.from(gutterMirror.children).map((d) => d.getBoundingClientRect().height || lineHeight);
+    } else {
+      const cols = Math.max(8, Math.floor(contentWidth / ((parseFloat(style.fontSize) || 15) * 0.6)));
+      heights = lines.map((line) => Math.max(1, Math.ceil((line.length + 1) / cols)) * lineHeight);
+    }
+
+    lineOffsets = [];
+    let y = padTop;
+    const html = lines.map((_, i) => {
+      lineOffsets.push(y);
+      const h = heights[i] || lineHeight;
+      y += h;
+      return `<div class="line-number" data-line="${i + 1}" style="height:${h}px">${i + 1}</div>`;
+    }).join('');
+    lineGutterInner.innerHTML = html;
+    lineGutterInner.style.paddingTop = padTop + 'px';
+    gutterCache = { text, width: editor.clientWidth, wrap: isWordWrap };
+    lastCurrentLine = -1;
+    syncHighlightScroll();
+    updateCurrentLineMark();
+  }
+
+  function updateCurrentLineMark() {
+    if (!showLineNumbers || !lineGutterInner) return;
+    const pos = isSelectLocked && selectFocus !== null ? selectFocus : editor.selectionEnd;
+    const { lineIdx } = getLineAndCol(editor.value, pos);
+    if (lineIdx === lastCurrentLine) return;
+    const prev = lineGutterInner.children[lastCurrentLine];
+    if (prev) prev.classList.remove('current');
+    const cur = lineGutterInner.children[lineIdx];
+    if (cur) cur.classList.add('current');
+    lastCurrentLine = lineIdx;
+  }
+
+  function setLineNumbersVisible(visible) {
+    showLineNumbers = visible;
+    localStorage.setItem('jota_pwa_linenumbers', visible ? '1' : '0');
+    lineGutter.classList.toggle('hidden', !visible);
+    gutterCache = { text: null, width: 0, wrap: null };
+    if (visible) renderLineNumbers();
+    updateFastScrollbar();
+  }
+
+  // 指定行へジャンプ
+  function jumpToLine(lineNumber) {
+    const lines = editor.value.split('\n');
+    const target = Math.min(Math.max(1, lineNumber), lines.length);
+    let pos = 0;
+    for (let i = 0; i < target - 1; i++) pos += lines[i].length + 1;
+    resetSelectLock();
+    editor.focus();
+    editor.setSelectionRange(pos, pos);
+    const style = getComputedStyle(editor);
+    const lineHeight = parseFloat(style.lineHeight) || 23.25;
+    const y = lineOffsets[target - 1] !== undefined
+      ? lineOffsets[target - 1]
+      : (target - 1) * lineHeight + (parseFloat(style.paddingTop) || 0);
+    suppressScrollSelection = true;
+    editor.scrollTop = Math.max(0, y - lineHeight);
+    lastScrollTop = editor.scrollTop;
+    setTimeout(() => { suppressScrollSelection = false; }, 50);
+    syncHighlightScroll();
+    renderHighlight();
+    updateStatusBar();
+    updateFastScrollbar();
+  }
+
+  function openJumpModal() {
+    const total = editor.value.split('\n').length;
+    const { lineIdx } = getLineAndCol(editor.value, editor.selectionEnd);
+    jumpLineRange.textContent = `1〜${total}行`;
+    jumpLineInput.max = total;
+    jumpLineInput.value = lineIdx + 1;
+    jumpModal.classList.remove('hidden');
+    setTimeout(() => { jumpLineInput.focus(); jumpLineInput.select(); }, 50);
+  }
+
+  function closeJumpModal() {
+    jumpModal.classList.add('hidden');
+  }
+
+  function doJumpFromModal() {
+    const n = parseInt(jumpLineInput.value, 10);
+    closeJumpModal();
+    if (Number.isFinite(n)) jumpToLine(n);
   }
 
   // ==========================================
   // 4. タブ管理（手動リネーム対応）
   // ==========================================
+  function contentHash(text) {
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+    return text.length + ':' + h.toString(36);
+  }
+
+  function normalizeTab(tab) {
+    tab.fileName = tab.fileName || null;
+    tab.encoding = tab.encoding || 'UTF-8';
+    tab.lineEnding = tab.lineEnding || '\n';
+    if (!tab.savedHash) tab.savedHash = contentHash(tab.content || '');
+    tab.undoStack = tab.undoStack || [];
+    tab.redoStack = tab.redoStack || [];
+    return tab;
+  }
+
+  function tabContent(tab) {
+    return tab.id === activeTabId ? editor.value : (tab.content || '');
+  }
+
+  function isTabDirty(tab) {
+    return contentHash(tabContent(tab)) !== tab.savedHash;
+  }
+
+  let toastTimer = null;
+  function showToast(message) {
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.classList.remove('hidden');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 3600);
+  }
+
   function createTabObject(title, content = '') {
     return {
       id: 'tab_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
       title,
       isCustomTitle: false,
       content,
+      fileName: null,
+      encoding: 'UTF-8',
+      lineEnding: '\n',
+      savedHash: contentHash(content),
       selectionStart: 0,
       selectionEnd: 0,
       scrollTop: 0,
@@ -778,7 +977,7 @@
       const titleSpan = document.createElement('span');
       titleSpan.className = 'tab-title';
       titleSpan.textContent = displayTitle;
-      titleSpan.title = displayTitle;
+      titleSpan.title = tab.fileName ? `${tab.fileName}（${tab.encoding}）` : displayTitle;
 
       const closeBtn = document.createElement('span');
       closeBtn.className = 'tab-close';
@@ -790,6 +989,13 @@
       });
 
       el.appendChild(titleSpan);
+      if (isTabDirty(tab)) {
+        const dot = document.createElement('span');
+        dot.className = 'tab-dirty';
+        dot.textContent = '●';
+        dot.title = '未保存の変更あり';
+        el.appendChild(dot);
+      }
       el.appendChild(closeBtn);
       el.addEventListener('click', () => switchTab(tab.id));
       tabBar.appendChild(el);
@@ -802,8 +1008,8 @@
   }
 
   function switchTab(id) {
-    const prev = getActiveTab();
-    if (prev) {
+    const prev = tabs.find((t) => t.id === activeTabId);
+    if (prev && prev.id !== id) {
       prev.content = editor.value;
       prev.selectionStart = editor.selectionStart;
       prev.selectionEnd = editor.selectionEnd;
@@ -845,10 +1051,10 @@
     if (idx === -1) return;
 
     const target = tabs[idx];
-    const currentText = id === activeTabId ? editor.value : target.content;
-    if (currentText.length > 0) {
-      if (!confirm(`「${getTabDisplayTitle(target)}」を閉じますか？`)) return;
+    if (isTabDirty(target)) {
+      if (!confirm(`「${getTabDisplayTitle(target)}」には未保存の変更があります。閉じますか？`)) return;
     }
+    fileHandles.delete(id);
 
     if (tabs.length === 1) {
       const fresh = createTabObject(`メモ ${tabCounter++}`, '');
@@ -899,6 +1105,7 @@
     if (target && nextName) {
       target.title = nextName;
       target.isCustomTitle = true;
+      if (/\.[A-Za-z0-9]{1,10}$/.test(nextName)) target.fileName = nextName;
       renderTabs();
       saveWorkspaceImmediate();
     }
@@ -1019,6 +1226,7 @@
 
     isSelectLocked = !isSelectLocked;
     btnSelectLock.classList.toggle('active', isSelectLocked);
+    if (btnSelectLockBar) btnSelectLockBar.classList.toggle('active', isSelectLocked);
     editor.classList.toggle('select-locked', isSelectLocked);
 
     if (isSelectLocked) {
@@ -1056,6 +1264,7 @@
 
   function resetSelectLock() {
     isSelectLocked = false;
+    if (btnSelectLockBar) btnSelectLockBar.classList.remove('active');
     selectAnchor = null;
     selectFocus = null;
     scrollDeltaAcc = 0;
@@ -1711,6 +1920,10 @@
         hideContextMenu();
         toggleSelectLock();
         break;
+      case 'selectAll':
+        hideContextMenu();
+        selectAllText();
+        break;
       case 'copy':
         if (selectedText) await copyToClipboard(selectedText);
         hideContextMenu();
@@ -1782,6 +1995,9 @@
     switch (action) {
       case 'newTab':
         addNewTab();
+        break;
+      case 'openFile':
+        requestOpenFiles();
         break;
       case 'renameTab':
         openRenameModal(contextTargetTabId || activeTabId);
@@ -1935,7 +2151,7 @@
     }
   }
 
-  function runSearch(jumpToNearest = true) {
+  function runSearch(jumpToNearest = true, focusEditor = true) {
     searchMatches = [];
     currentMatchIdx = -1;
     const regex = buildSearchRegex();
@@ -1967,18 +2183,18 @@
       const cur = editor.selectionStart;
       let idx = searchMatches.findIndex((m) => m.start >= cur);
       if (idx === -1) idx = 0;
-      selectMatch(idx);
+      selectMatch(idx, focusEditor);
     } else {
       searchCount.textContent = `0/${searchMatches.length}`;
       renderHighlight();
     }
   }
 
-  function selectMatch(idx) {
+  function selectMatch(idx, focusEditor = true) {
     if (searchMatches.length === 0) return;
     currentMatchIdx = (idx + searchMatches.length) % searchMatches.length;
     const m = searchMatches[currentMatchIdx];
-    editor.focus();
+    if (focusEditor) editor.focus();
     editor.setSelectionRange(m.start, m.end);
     scrollToSelection(m.start);
     searchCount.textContent = `${currentMatchIdx + 1}/${searchMatches.length}`;
@@ -2166,6 +2382,15 @@
   function suggestFilenameForTab(tab) {
     const content = tab.id === activeTabId ? editor.value : tab.content;
     const detected = detectLanguageAndExt(content);
+    if (tab.fileName) {
+      const ext = (tab.fileName.match(/\.([^.]+)$/) || [])[1];
+      if (ext && !detected.candidates.includes(ext.toLowerCase())) {
+        detected.candidates = [ext.toLowerCase(), ...detected.candidates].slice(0, 8);
+      } else if (ext) {
+        detected.candidates = [ext.toLowerCase(), ...detected.candidates.filter((e) => e !== ext.toLowerCase())];
+      }
+      return { filename: tab.fileName, detected };
+    }
     const rawName = (tab.isCustomTitle && tab.title)
       ? tab.title
       : (tab.content.trim() ? deriveTabTitle(tab).replace(/…$/, '') : tab.title);
@@ -2229,7 +2454,7 @@
 
     for (const file of files) {
       const nameBytes = encoder.encode(file.name);
-      const rawBytes = encoder.encode(file.content);
+      const rawBytes = file.contentBytes || encoder.encode(file.content);
       const crc = crc32(rawBytes);
       const { data: compBytes, method } = await deflateRaw(rawBytes);
 
@@ -2299,6 +2524,285 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+
+  // ==========================================
+  // 12.5 ファイル往復（開く／ZIP取込／上書き保存）
+  // ==========================================
+  const fileHandles = new Map(); // tabId -> FileSystemFileHandle（このセッションのみ）
+  const MAX_OPEN_FILES = 200;
+  const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+  function detectLineEnding(text) {
+    const crlf = (text.match(/\r\n/g) || []).length;
+    const lf = (text.match(/\n/g) || []).length - crlf;
+    const cr = (text.match(/\r/g) || []).length - crlf;
+    if (crlf >= lf && crlf >= cr && crlf > 0) return '\r\n';
+    if (cr > lf && cr > 0) return '\r';
+    return '\n';
+  }
+
+  function decodeTextBytes(bytes) {
+    let encoding = 'UTF-8';
+    let text = null;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+      text = new TextDecoder('utf-8').decode(bytes.subarray(3));
+    } else if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      encoding = 'UTF-16LE';
+      text = new TextDecoder('utf-16le').decode(bytes.subarray(2));
+    } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      encoding = 'UTF-16BE';
+      text = new TextDecoder('utf-16be').decode(bytes.subarray(2));
+    } else {
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch (_) {
+        encoding = 'Shift_JIS';
+        text = new TextDecoder('shift_jis').decode(bytes);
+      }
+    }
+    const lineEnding = detectLineEnding(text);
+    return { text: text.replace(/\r\n|\r/g, '\n'), encoding, lineEnding };
+  }
+
+  function isProbablyBinary(bytes) {
+    const n = Math.min(bytes.length, 8192);
+    if (n === 0) return false;
+    let control = 0;
+    for (let i = 0; i < n; i++) {
+      const b = bytes[i];
+      if (b === 0) return true;
+      if (b < 0x09 || (b > 0x0d && b < 0x20)) control++;
+    }
+    return control / n > 0.05;
+  }
+
+  // 保存用バイト列。改行コードは元のファイルに合わせる。
+  // Shift_JISはブラウザで再エンコードできないためUTF-8で書き出す。
+  function encodeTabBytes(tab, content) {
+    const text = tab.lineEnding && tab.lineEnding !== '\n'
+      ? content.replace(/\n/g, tab.lineEnding)
+      : content;
+    if (tab.encoding === 'UTF-16LE' || tab.encoding === 'UTF-16BE') {
+      const le = tab.encoding === 'UTF-16LE';
+      const out = new Uint8Array(2 + text.length * 2);
+      const view = new DataView(out.buffer);
+      view.setUint16(0, 0xfeff, le);
+      for (let i = 0; i < text.length; i++) view.setUint16(2 + i * 2, text.charCodeAt(i), le);
+      return out;
+    }
+    return new TextEncoder().encode(text);
+  }
+
+  function markTabSaved(tab, fileName) {
+    if (fileName) {
+      tab.fileName = fileName;
+      if (!tab.isCustomTitle) { tab.title = fileName; tab.isCustomTitle = true; }
+    }
+    tab.savedHash = contentHash(tabContent(tab));
+    if (tab.encoding === 'Shift_JIS') tab.encoding = 'UTF-8';
+    renderTabs();
+    updateStatusBar();
+    scheduleSave();
+  }
+
+  async function inflateRaw(bytes) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('このブラウザはZIP展開に未対応です');
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+  }
+
+  // ZIP（store/deflate、UTF-8/Shift_JISファイル名）を展開して {name, bytes}[] を返す
+  async function unzipEntries(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= 0 && i >= bytes.length - 22 - 65536; i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd === -1) throw new Error('ZIPとして読めませんでした');
+    const count = view.getUint16(eocd + 10, true);
+    let offset = view.getUint32(eocd + 16, true);
+    const entries = [];
+    for (let n = 0; n < count && entries.length < MAX_OPEN_FILES; n++) {
+      if (view.getUint32(offset, true) !== 0x02014b50) break;
+      const flags = view.getUint16(offset + 8, true);
+      const method = view.getUint16(offset + 10, true);
+      const compSize = view.getUint32(offset + 20, true);
+      const nameLen = view.getUint16(offset + 28, true);
+      const extraLen = view.getUint16(offset + 30, true);
+      const commentLen = view.getUint16(offset + 32, true);
+      const localOffset = view.getUint32(offset + 42, true);
+      const nameBytes = bytes.subarray(offset + 46, offset + 46 + nameLen);
+      let name;
+      if (flags & 0x800) {
+        name = new TextDecoder('utf-8').decode(nameBytes);
+      } else {
+        try { name = new TextDecoder('utf-8', { fatal: true }).decode(nameBytes); }
+        catch (_) { name = new TextDecoder('shift_jis').decode(nameBytes); }
+      }
+      offset += 46 + nameLen + extraLen + commentLen;
+      if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.endsWith('.DS_Store')) continue;
+      const lNameLen = view.getUint16(localOffset + 26, true);
+      const lExtraLen = view.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      const comp = bytes.subarray(dataStart, dataStart + compSize);
+      let data;
+      if (method === 0) data = comp.slice();
+      else if (method === 8) data = await inflateRaw(comp);
+      else continue;
+      entries.push({ name, bytes: data });
+    }
+    return entries;
+  }
+
+  function openTextAsTab(name, bytes, handle) {
+    const { text, encoding, lineEnding } = decodeTextBytes(bytes);
+    // ZIP内のパスはfileNameに保持し、タブ表示はファイル名だけにする
+    const tab = createTabObject(name.split('/').pop(), text);
+    tab.isCustomTitle = true;
+    tab.fileName = name;
+    tab.encoding = encoding;
+    tab.lineEnding = lineEnding;
+    tab.savedHash = contentHash(text);
+    tabs.push(tab);
+    if (handle) fileHandles.set(tab.id, handle);
+    return tab;
+  }
+
+  // File[]（ZIP含む）をタブとして開く。handleByFile: File -> handle
+  async function openFiles(fileList, handleByFile) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    saveWorkspaceImmediate();
+
+    // 空のメモ1枚だけなら、それを置き換える
+    const onlyEmpty = tabs.length === 1 && !tabs[0].fileName && tabContent(tabs[0]).trim() === '';
+    const beforeIds = new Set(tabs.map((t) => t.id));
+
+    let opened = 0;
+    const skipped = [];
+    let firstOpenedId = null;
+
+    for (const file of files) {
+      if (opened >= MAX_OPEN_FILES) { skipped.push(file.name); continue; }
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (/\.zip$/i.test(file.name) || file.type === 'application/zip') {
+          const entries = await unzipEntries(bytes);
+          for (const entry of entries) {
+            const base = entry.name.split('/').pop();
+            if (entry.bytes.length > MAX_FILE_BYTES || isProbablyBinary(entry.bytes) || /\.zip$/i.test(base)) {
+              skipped.push(base);
+              continue;
+            }
+            const tab = openTextAsTab(entry.name, entry.bytes, null);
+            if (!firstOpenedId) firstOpenedId = tab.id;
+            opened++;
+          }
+        } else if (bytes.length > MAX_FILE_BYTES) {
+          skipped.push(file.name + '（大きすぎます）');
+        } else if (isProbablyBinary(bytes) && !(bytes[0] === 0xff && bytes[1] === 0xfe) && !(bytes[0] === 0xfe && bytes[1] === 0xff)) {
+          skipped.push(file.name + '（テキストではありません）');
+        } else {
+          const handle = handleByFile ? handleByFile.get(file) : null;
+          const tab = openTextAsTab(file.name, bytes, handle);
+          if (!firstOpenedId) firstOpenedId = tab.id;
+          opened++;
+        }
+      } catch (err) {
+        skipped.push(file.name + '（' + err.message + '）');
+      }
+    }
+
+    if (opened === 0) {
+      showToast('開けるファイルがありませんでした' + (skipped.length ? '：' + skipped.join('、') : ''));
+      return;
+    }
+    if (onlyEmpty) {
+      tabs = tabs.filter((t) => !beforeIds.has(t.id));
+    }
+    switchTab(firstOpenedId);
+    scheduleSave();
+    showToast(`${opened}件を開きました` + (skipped.length ? `／除外：${skipped.join('、')}` : ''));
+  }
+
+  async function requestOpenFiles() {
+    if (window.showOpenFilePicker) {
+      try {
+        const handles = await window.showOpenFilePicker({
+          multiple: true,
+          types: [{
+            description: 'テキスト／ZIP',
+            accept: {
+              'text/plain': ['.txt', '.md', '.log', '.csv', '.tsv'],
+              'text/html': ['.html', '.htm'],
+              'text/css': ['.css', '.scss'],
+              'text/javascript': ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx'],
+              'application/json': ['.json'],
+              'application/zip': ['.zip']
+            }
+          }]
+        });
+        const handleByFile = new Map();
+        const files = [];
+        for (const handle of handles) {
+          const file = await handle.getFile();
+          handleByFile.set(file, handle);
+          files.push(file);
+        }
+        await openFiles(files, handleByFile);
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        // 対応外環境では通常のファイル選択へ
+      }
+    }
+    fileOpenInput.click();
+  }
+
+  async function overwriteSave(tab) {
+    const handle = fileHandles.get(tab.id);
+    if (!handle) return false;
+    try {
+      if (handle.queryPermission && await handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+        if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+          showToast('上書きの許可が得られませんでした');
+          return false;
+        }
+      }
+      const writable = await handle.createWritable();
+      await writable.write(encodeTabBytes(tab, tabContent(tab)));
+      await writable.close();
+      markTabSaved(tab, handle.name || tab.fileName);
+      showToast(`「${tab.fileName}」に上書き保存しました`);
+      return true;
+    } catch (err) {
+      showToast('上書き保存に失敗しました：' + err.message);
+      return false;
+    }
+  }
+
+  // 共有ターゲット（他アプリからの共有）でSWが貯めたファイルを取り込む
+  async function importShareInbox() {
+    if (!db || !db.objectStoreNames.contains('inbox')) return;
+    const records = await new Promise((res) => {
+      const req = db.transaction('inbox', 'readonly').objectStore('inbox').getAll();
+      req.onsuccess = () => res(req.result || []);
+      req.onerror = () => res([]);
+    });
+    if (records.length === 0) return;
+    await new Promise((res) => {
+      const tx = db.transaction('inbox', 'readwrite');
+      tx.objectStore('inbox').clear();
+      tx.oncomplete = res;
+      tx.onerror = res;
+    });
+    const files = records.map((r) => new File([r.data], r.name || 'shared.txt', { type: r.type || 'text/plain' }));
+    await openFiles(files, null);
+  }
+
   // ==========================================
   // 13. 保存モーダル制御
   // ==========================================
@@ -2321,7 +2825,7 @@
     const activeTab = getActiveTab();
     const { filename, detected } = suggestFilenameForTab(activeTab);
 
-    singleFilename.value = filename;
+    singleFilename.value = filename.split('/').pop();
     extSuggestions.innerHTML = '';
     detected.candidates.forEach((ext, i) => {
       const chip = document.createElement('button');
@@ -2365,6 +2869,15 @@
       zipTabList.appendChild(row);
     });
 
+    const canOverwrite = fileHandles.has(activeTab.id);
+    btnOverwriteSave.classList.toggle('hidden', !canOverwrite);
+    btnDownloadSingle.classList.toggle('primary', !canOverwrite);
+    saveNote.textContent = canOverwrite
+      ? `元のファイル「${activeTab.fileName}」へ直接上書きできます。`
+      : (activeTab.fileName
+        ? `「${activeTab.fileName}」（${activeTab.encoding}）としてダウンロード保存します。${activeTab.encoding === 'Shift_JIS' ? '保存時はUTF-8になります。' : ''}`
+        : 'ダウンロード保存します。開いたファイルは元のファイル名・改行コードを引き継ぎます。');
+
     setSaveModalMode(initialMode);
     saveModal.classList.remove('hidden');
   }
@@ -2378,13 +2891,22 @@
     const { lineIdx, col } = getLineAndCol(val, pos);
 
     statusCursor.textContent = `行:${lineIdx + 1} 列:${col + 1}`;
+    updateCurrentLineMark();
 
     const selLen = Math.abs(editor.selectionEnd - editor.selectionStart);
     statusSelection.textContent = selLen > 0 ? `選択:${selLen}文字` : '';
     statusLength.textContent = `${val.length}文字`;
 
     const detected = detectLanguageAndExt(val);
-    statusLang.textContent = `${detected.label} (.${detected.ext})`;
+    const activeTab = getActiveTab();
+    const fileExt = activeTab && activeTab.fileName ? (activeTab.fileName.match(/\.([^.]+)$/) || [])[1] : null;
+    statusLang.textContent = fileExt ? `.${fileExt}` : `${detected.label} (.${detected.ext})`;
+    if (statusFile) {
+      const lockMark = isSelectLocked ? '選択中🔒️ ' : '';
+      statusFile.textContent = lockMark + (activeTab && activeTab.fileName
+        ? `${isTabDirty(activeTab) ? '● ' : ''}${activeTab.fileName} ${activeTab.encoding}`
+        : (activeTab && isTabDirty(activeTab) ? '● 未保存' : ''));
+    }
   }
 
   function initTheme() {
@@ -2535,6 +3057,14 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
       e.preventDefault();
       performRedo();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      openJumpModal();
+    } else if (e.key === 'F3') {
+      e.preventDefault();
+      ensureSearchPanel();
+      if (e.shiftKey) btnFindPrev.click();
+      else btnFindNext.click();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       searchPanel.classList.remove('hidden');
@@ -2542,7 +3072,12 @@
       searchInput.focus();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      openSaveModal('single');
+      const tab = getActiveTab();
+      if (tab && fileHandles.has(tab.id)) overwriteSave(tab);
+      else openSaveModal('single');
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      requestOpenFiles();
     }
   });
 
@@ -2569,6 +3104,8 @@
   });
 
   window.addEventListener('resize', () => {
+    gutterCache.width = 0;
+    maybeScheduleLineNumbers();
     updateFastScrollbar();
     syncHighlightScroll();
     if (!contextMenu.classList.contains('hidden')) {
@@ -2656,6 +3193,8 @@
       const sel = editor.value.slice(editor.selectionStart, editor.selectionEnd);
       if (sel && !sel.includes('\n')) searchInput.value = sel;
       runSearch(false);
+      searchInput.focus();
+      searchInput.select();
     } else {
       renderHighlight();
     }
@@ -2668,7 +3207,7 @@
     editor.focus();
   });
 
-  searchInput.addEventListener('input', () => runSearch(true));
+  searchInput.addEventListener('input', () => runSearch(true, false));
   btnFindNext.addEventListener('click', () => {
     if (searchMatches.length === 0) runSearch(true);
     else selectMatch(currentMatchIdx + 1);
@@ -2701,9 +3240,16 @@
 
   btnDownloadSingle.addEventListener('click', () => {
     const fname = singleFilename.value.trim() || 'untitled.txt';
-    const blob = new Blob([editor.value], { type: 'text/plain;charset=utf-8' });
+    const tab = getActiveTab();
+    const blob = new Blob([encodeTabBytes(tab, editor.value)], { type: 'text/plain;charset=utf-8' });
     triggerDownload(blob, fname);
+    markTabSaved(tab, fname);
     saveModal.classList.add('hidden');
+    showToast(`「${fname}」を保存しました`);
+  });
+
+  btnOverwriteSave.addEventListener('click', async () => {
+    if (await overwriteSave(getActiveTab())) saveModal.classList.add('hidden');
   });
 
   btnZipSelectAll.addEventListener('click', () => {
@@ -2725,7 +3271,9 @@
           const content = tab.id === activeTabId ? editor.value : tab.content;
           files.push({
             name: nameInput.value.trim() || 'untitled.txt',
-            content
+            content,
+            contentBytes: encodeTabBytes(tab, content),
+            tab
           });
         }
       }
@@ -2741,7 +3289,192 @@
 
     const zipBlob = await createZipBlob(files);
     triggerDownload(zipBlob, zname);
+    files.forEach((f) => markTabSaved(f.tab, f.name));
     saveModal.classList.add('hidden');
+    showToast(`「${zname}」に${files.length}件を保存しました`);
+  });
+
+
+  function ensureSearchPanel() {
+    if (searchPanel.classList.contains('hidden')) btnSearchToggle.click();
+  }
+
+  // カーソルキー（常時表示）
+  if (cursorBar) {
+    cursorBar.querySelectorAll('[data-cursor]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => e.preventDefault());
+      btn.addEventListener('click', () => {
+        const dir = btn.dataset.cursor;
+        if (dir === 'top') jumpToTop();
+        else if (dir === 'bottom') jumpToBottom();
+        else moveCaret(dir);
+      });
+    });
+    btnSelectLockBar.addEventListener('pointerdown', (e) => e.preventDefault());
+    btnSelectLockBar.addEventListener('click', toggleSelectLock);
+  }
+
+  document.getElementById('btnJumpGo').addEventListener('click', doJumpFromModal);
+  document.getElementById('btnJumpCancel').addEventListener('click', closeJumpModal);
+  document.getElementById('btnCloseJumpModal').addEventListener('click', closeJumpModal);
+  jumpModal.addEventListener('click', (e) => {
+    if (e.target === jumpModal) closeJumpModal();
+  });
+  jumpLineInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); doJumpFromModal(); }
+    if (e.key === 'Escape') closeJumpModal();
+  });
+  statusCursor.addEventListener('click', openJumpModal);
+  lineGutter.addEventListener('click', (e) => {
+    const el = e.target.closest('.line-number');
+    if (el) jumpToLine(parseInt(el.dataset.line, 10));
+  });
+
+  // ツールバー表示（既定は非表示。メニューバーで足りるため）
+  let isToolbarVisible = localStorage.getItem('jota_pwa_toolbar') === '1';
+  function applyToolbarVisibility() {
+    document.getElementById('app').classList.toggle('toolbar-hidden', !isToolbarVisible);
+  }
+  function setToolbarVisible(visible) {
+    isToolbarVisible = visible;
+    localStorage.setItem('jota_pwa_toolbar', visible ? '1' : '0');
+    applyToolbarVisibility();
+    updateFastScrollbar();
+  }
+  applyToolbarVisibility();
+
+  // メニューバー（Windowsソフト風）
+  const menuBar = document.getElementById('menuBar');
+  function closeMenus() {
+    menuBar.querySelectorAll('.menu-dropdown').forEach((d) => d.classList.add('hidden'));
+    menuBar.querySelectorAll('.menu-title').forEach((t) => t.classList.remove('open'));
+  }
+  function refreshMenuState() {
+    const tab = getActiveTab();
+    document.getElementById('menuUndo').disabled = !tab || tab.undoStack.length === 0;
+    document.getElementById('menuRedo').disabled = !tab || tab.redoStack.length === 0;
+    document.getElementById('menuOverwrite').disabled = !tab || !fileHandles.has(tab.id);
+    document.getElementById('menuWrap').classList.toggle('checked', isWordWrap);
+    document.getElementById('menuToolbar').classList.toggle('checked', isToolbarVisible);
+    document.getElementById('menuSearch').classList.toggle('checked', !searchPanel.classList.contains('hidden'));
+    document.getElementById('menuLineNumbers').classList.toggle('checked', showLineNumbers);
+    document.getElementById('menuSelectLock').classList.toggle('checked', isSelectLocked);
+  }
+  menuBar.querySelectorAll('.menu').forEach((menu) => {
+    const title = menu.querySelector('.menu-title');
+    const dropdown = menu.querySelector('.menu-dropdown');
+    title.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wasOpen = !dropdown.classList.contains('hidden');
+      closeMenus();
+      if (!wasOpen) {
+        refreshMenuState();
+        dropdown.classList.remove('hidden');
+        title.classList.add('open');
+      }
+    });
+    title.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      const anyOpen = menuBar.querySelector('.menu-dropdown:not(.hidden)');
+      if (anyOpen && dropdown.classList.contains('hidden')) {
+        closeMenus();
+        refreshMenuState();
+        dropdown.classList.remove('hidden');
+        title.classList.add('open');
+      }
+    });
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!menuBar.contains(e.target)) closeMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMenus();
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      const key = e.key.toLowerCase();
+      const map = { f: 'file', e: 'edit', s: 'search', v: 'view', h: 'help' };
+      if (map[key]) {
+        e.preventDefault();
+        menuBar.querySelector(`[data-menu="${map[key]}"] .menu-title`).click();
+      }
+    }
+  });
+  menuBar.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-menu-action]');
+    if (!item || item.disabled) return;
+    closeMenus();
+    if (item.dataset.menuAction.startsWith('transform') && editor.selectionEnd <= editor.selectionStart) {
+      showToast('変換する範囲を選択してください');
+      return;
+    }
+    const tab = getActiveTab();
+    switch (item.dataset.menuAction) {
+      case 'newTab': addNewTab(); break;
+      case 'open': requestOpenFiles(); break;
+      case 'overwrite': if (tab) overwriteSave(tab); break;
+      case 'saveAs': openSaveModal('single'); break;
+      case 'saveZip': openSaveModal('zip'); break;
+      case 'rename': openRenameModal(activeTabId); break;
+      case 'closeTab': closeTab(activeTabId); break;
+      case 'undo': performUndo(); break;
+      case 'redo': performRedo(); break;
+      case 'selectAll': selectAllText(); break;
+      case 'selectLock': toggleSelectLock(); break;
+      case 'search': btnSearchToggle.click(); break;
+      case 'findNext': ensureSearchPanel(); btnFindNext.click(); break;
+      case 'findPrev': ensureSearchPanel(); btnFindPrev.click(); break;
+      case 'replaceOne': ensureSearchPanel(); replaceOne(); break;
+      case 'replaceAll': ensureSearchPanel(); replaceAll(); break;
+      case 'format': formatIndentation(true); break;
+      case 'jump': openJumpModal(); break;
+      case 'transformIme': applyTextTransform('ime'); break;
+      case 'transformRomaji': applyTextTransform('romaji2hira'); break;
+      case 'transformKatakana': applyTextTransform('katakana'); break;
+      case 'transformHiragana': applyTextTransform('hiragana'); break;
+      case 'transformHalf': applyTextTransform('halfwidth'); break;
+      case 'transformFull': applyTextTransform('fullwidth'); break;
+      case 'toolbar': setToolbarVisible(!isToolbarVisible); break;
+      case 'lineNumbers': setLineNumbersVisible(!showLineNumbers); break;
+      case 'wrap': toggleWordWrap(); break;
+      case 'theme': toggleTheme(); break;
+      case 'about':
+        showToast('JotaPWA Editor：ファイル／ZIPの往復ができるPWAテキストエディタ');
+        break;
+    }
+  });
+
+  // ファイル往復の入口
+  btnOpenFile.addEventListener('click', requestOpenFiles);
+  fileOpenInput.addEventListener('change', async () => {
+    await openFiles(fileOpenInput.files, null);
+    fileOpenInput.value = '';
+  });
+
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+      dragDepth++;
+      dropOverlay.classList.remove('hidden');
+    }
+  });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOverlay.classList.add('hidden');
+  });
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.classList.add('hidden');
+    if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+      await openFiles(e.dataTransfer.files, null);
+    }
+  });
+  document.addEventListener('paste', async (e) => {
+    const files = e.clipboardData ? Array.from(e.clipboardData.files || []) : [];
+    if (files.length > 0) {
+      e.preventDefault();
+      await openFiles(files, null);
+    }
   });
 
   // ==========================================
@@ -2770,6 +3503,26 @@
     renderHighlight();
     updateStatusBar();
     updateFastScrollbar();
+    lineGutter.classList.toggle('hidden', !showLineNumbers);
+    if (showLineNumbers) renderLineNumbers();
+
+    if ('launchQueue' in window && window.launchQueue.setConsumer) {
+      window.launchQueue.setConsumer(async (launchParams) => {
+        if (!launchParams.files || launchParams.files.length === 0) return;
+        const handleByFile = new Map();
+        const files = [];
+        for (const handle of launchParams.files) {
+          const file = await handle.getFile();
+          handleByFile.set(file, handle);
+          files.push(file);
+        }
+        await openFiles(files, handleByFile);
+      });
+    }
+    importShareInbox();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) importShareInbox();
+    });
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch((err) => {

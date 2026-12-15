@@ -12,6 +12,71 @@
 </head>
 <body>
   <div id="app" class="app-container">
+    <!-- メニューバー（Windowsソフト風・最上部） -->
+    <nav id="menuBar" class="menu-bar" aria-label="メニュー">
+      <div class="menu" data-menu="file">
+        <button type="button" class="menu-title">ファイル(F)</button>
+        <div class="menu-dropdown hidden">
+          <button type="button" class="menu-item" data-menu-action="newTab">新しいタブ<span class="menu-key"></span></button>
+          <button type="button" class="menu-item" data-menu-action="open">開く…<span class="menu-key">Ctrl+O</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-menu-action="overwrite" id="menuOverwrite">上書き保存<span class="menu-key">Ctrl+S</span></button>
+          <button type="button" class="menu-item" data-menu-action="saveAs">名前を付けて保存…</button>
+          <button type="button" class="menu-item" data-menu-action="saveZip">ZIPでまとめて保存…</button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-menu-action="rename">タブ名を変更…</button>
+          <button type="button" class="menu-item" data-menu-action="closeTab">このタブを閉じる</button>
+        </div>
+      </div>
+      <div class="menu" data-menu="edit">
+        <button type="button" class="menu-title">編集(E)</button>
+        <div class="menu-dropdown hidden">
+          <button type="button" class="menu-item" data-menu-action="undo" id="menuUndo">元に戻す<span class="menu-key">Ctrl+Z</span></button>
+          <button type="button" class="menu-item" data-menu-action="redo" id="menuRedo">やり直す<span class="menu-key">Ctrl+Y</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-menu-action="selectAll">全選択</button>
+          <button type="button" class="menu-item" data-menu-action="selectLock" id="menuSelectLock">選択ロック</button>
+          <button type="button" class="menu-item" data-menu-action="format">行頭揃え（インデント）</button>
+          <button type="button" class="menu-item" data-menu-action="jump">指定行へジャンプ…<span class="menu-key">Ctrl+G</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-menu-action="transformIme">漢字 / IME変換 (Mozc)…</button>
+          <button type="button" class="menu-item" data-menu-action="transformRomaji">ローマ字 → ひらがな</button>
+          <button type="button" class="menu-item" data-menu-action="transformKatakana">ひらがな → カタカナ</button>
+          <button type="button" class="menu-item" data-menu-action="transformHiragana">カタカナ → ひらがな</button>
+          <button type="button" class="menu-item" data-menu-action="transformHalf">全角 → 半角</button>
+          <button type="button" class="menu-item" data-menu-action="transformFull">半角 → 全角</button>
+        </div>
+      </div>
+      <div class="menu" data-menu="search">
+        <button type="button" class="menu-title">検索(S)</button>
+        <div class="menu-dropdown hidden">
+          <button type="button" class="menu-item" data-menu-action="search" id="menuSearch">検索・置換<span class="menu-key">Ctrl+F</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-menu-action="findNext">次を検索<span class="menu-key">F3</span></button>
+          <button type="button" class="menu-item" data-menu-action="findPrev">前を検索<span class="menu-key">Shift+F3</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-menu-action="replaceOne">置換</button>
+          <button type="button" class="menu-item" data-menu-action="replaceAll">すべて置換</button>
+        </div>
+      </div>
+      <div class="menu" data-menu="view">
+        <button type="button" class="menu-title">表示(V)</button>
+        <div class="menu-dropdown hidden">
+          <button type="button" class="menu-item" data-menu-action="toolbar" id="menuToolbar">ツールバー</button>
+          <button type="button" class="menu-item" data-menu-action="lineNumbers" id="menuLineNumbers">行番号</button>
+          <button type="button" class="menu-item" data-menu-action="wrap" id="menuWrap">文字列の折返し</button>
+          <button type="button" class="menu-item" data-menu-action="theme">テーマ切替（ダーク／ライト）</button>
+        </div>
+      </div>
+      <div class="menu" data-menu="help">
+        <button type="button" class="menu-title">ヘルプ(H)</button>
+        <div class="menu-dropdown hidden">
+          <button type="button" class="menu-item" data-menu-action="about">JotaPWA Editor について</button>
+        </div>
+      </div>
+      <span class="menu-bar-title">JotaPWA Editor</span>
+    </nav>
+
     <!-- タブバー -->
     <header id="tabBarWrapper" class="tab-bar-wrapper">
       <div id="tabBar" class="tab-bar" role="tablist"></div>
@@ -20,17 +85,22 @@
 
     <!-- メインツールバー -->
     <div id="mainToolbar" class="toolbar" role="toolbar" aria-label="エディタメニュー">
-      <div class="toolbar-group">
+      <div class="toolbar-group group-file">
+        <button id="btnOpenFile" class="tool-btn" title="ファイルを開く (Ctrl+O)／ZIPも可">📂開く</button>
+        <button id="btnSaveModal" class="tool-btn primary-btn" title="保存 / ZIPまとめ保存 (Ctrl+S)">💾保存</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group group-history">
         <button id="btnUndo" class="tool-btn" title="元に戻す (Undo)" disabled>↶</button>
         <button id="btnRedo" class="tool-btn" title="やり直す (Redo)" disabled>↷</button>
       </div>
       <div class="toolbar-divider"></div>
-      <div class="toolbar-group">
+      <div class="toolbar-group group-select">
         <button id="btnSelectLock" class="tool-btn toggle-btn" title="選択ロック (移動やスクロールで選択範囲を変動)">選択中🔒️</button>
         <button id="btnSelectAll" class="tool-btn" title="全選択">全選択</button>
       </div>
       <div class="toolbar-divider"></div>
-      <div class="toolbar-group">
+      <div class="toolbar-group group-cursor">
         <button id="btnMoveLeft" class="tool-btn" title="左へ移動">←</button>
         <button id="btnMoveUp" class="tool-btn" title="上へ移動">↑</button>
         <button id="btnMoveDown" class="tool-btn" title="下へ移動">↓</button>
@@ -39,14 +109,24 @@
         <button id="btnBottom" class="tool-btn" title="最下部へ">⤓下</button>
       </div>
       <div class="toolbar-divider"></div>
-      <div class="toolbar-group">
+      <div class="toolbar-group group-tools">
         <button id="btnWrapToggle" class="tool-btn toggle-btn active" title="文字列の折返し ON/OFF">↩折返</button>
         <button id="btnFormatIndent" class="tool-btn" title="コードの行頭揃え (自動インデント整形)">↹揃え</button>
         <button id="btnSearchToggle" class="tool-btn toggle-btn" title="検索・置換">🔍検索</button>
-        <button id="btnSaveModal" class="tool-btn primary-btn" title="保存 / ZIPまとめ保存">💾保存</button>
         <button id="btnTheme" class="tool-btn" title="テーマ切替">🌓</button>
       </div>
     </div>
+
+    <!-- カーソルキー（常時表示） -->
+    <nav id="cursorBar" class="cursor-bar" aria-label="カーソル操作">
+      <button type="button" class="cursor-btn" data-cursor="top" title="最上部へ">⤒</button>
+      <button type="button" class="cursor-btn" data-cursor="left" title="左へ">←</button>
+      <button type="button" class="cursor-btn" data-cursor="up" title="上へ">↑</button>
+      <button type="button" class="cursor-btn" data-cursor="down" title="下へ">↓</button>
+      <button type="button" class="cursor-btn" data-cursor="right" title="右へ">→</button>
+      <button type="button" class="cursor-btn" data-cursor="bottom" title="最下部へ">⤓</button>
+      <button type="button" id="btnSelectLockBar" class="cursor-btn cursor-lock" title="選択ロック">選択中🔒️</button>
+    </nav>
 
     <!-- 検索・置換パネル -->
     <section id="searchPanel" class="search-panel hidden">
@@ -68,6 +148,7 @@
 
     <!-- エディタ領域（ハイライト背面レイヤー＋テキストエリア＋高速スクロールバー） -->
     <main class="editor-wrapper">
+      <div id="lineGutter" class="line-gutter" aria-hidden="true"><div id="lineGutterInner" class="line-gutter-inner"></div></div>
       <div class="editor-surface">
         <pre id="editorHighlight" class="editor-layer editor-highlight" aria-hidden="true"></pre>
         <textarea
@@ -90,18 +171,26 @@
 
     <!-- ステータスバー -->
     <footer class="status-bar">
-      <span id="statusCursor">行:1 列:1</span>
+      <span id="statusCursor" title="クリックで指定行へジャンプ">行:1 列:1</span>
       <span id="statusSelection"></span>
       <span id="statusLength">0文字</span>
       <span id="statusWrap">折返:ON</span>
+      <span id="statusFile" class="status-file"></span>
       <span id="statusLang" class="status-lang" title="推定された言語・拡張子">Plain Text (.txt)</span>
     </footer>
   </div>
+
+
+  <div id="dropOverlay" class="drop-overlay hidden">ファイル／ZIPをドロップして開く</div>
+  <div id="toast" class="toast hidden" role="status"></div>
+  <input id="fileOpenInput" type="file" multiple hidden
+    accept=".txt,.md,.markdown,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.html,.htm,.css,.scss,.py,.rb,.php,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.swift,.kt,.sh,.bash,.zsh,.xml,.yaml,.yml,.toml,.ini,.cfg,.csv,.tsv,.sql,.log,.zip,text/*,application/zip" />
 
   <!-- エディタ用コンテキストメニュー（右クリック・長押し） -->
   <div id="contextMenu" class="context-menu hidden" role="menu">
     <button type="button" class="ctx-item" id="ctxToggleSelectLock" data-action="toggleSelectLock">選択中🔒️</button>
     <div class="ctx-divider"></div>
+    <button type="button" class="ctx-item" data-action="selectAll">全選択</button>
     <button type="button" class="ctx-item" data-action="copy">コピー</button>
     <button type="button" class="ctx-item" data-action="cut">切り取り</button>
     <button type="button" class="ctx-item" data-action="paste">貼り付け</button>
@@ -130,6 +219,7 @@
   <!-- タブ欄用コンテキストメニュー（右クリック・長押し） -->
   <div id="tabContextMenu" class="context-menu hidden" role="menu">
     <button type="button" class="ctx-item" data-tab-action="newTab">＋ 新しいタブを追加</button>
+    <button type="button" class="ctx-item" data-tab-action="openFile">📂 ファイル／ZIPを開く</button>
     <button type="button" class="ctx-item" id="tabCtxRename" data-tab-action="renameTab">✏️ タブ名を変更</button>
     <button type="button" class="ctx-item" id="tabCtxSave" data-tab-action="saveTab">💾 タブを保存</button>
     <button type="button" class="ctx-item" data-tab-action="saveZip">📦 複数タブをZIP保存</button>
@@ -204,6 +294,26 @@
     </div>
   </div>
 
+  <!-- 指定行へジャンプ -->
+  <div id="jumpModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-content jump-modal-content">
+      <div class="modal-header">
+        <h2>指定行へジャンプ</h2>
+        <button id="btnCloseJumpModal" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="jumpLineInput">行番号（<span id="jumpLineRange">1〜1行</span>）</label>
+          <input id="jumpLineInput" type="number" inputmode="numeric" min="1" />
+        </div>
+        <div class="modal-actions">
+          <button id="btnJumpCancel" type="button" class="action-btn">キャンセル</button>
+          <button id="btnJumpGo" type="button" class="action-btn primary">ジャンプ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 保存＆ZIPまとめ保存モーダル -->
   <div id="saveModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-content">
@@ -227,7 +337,9 @@
           <label>拡張子候補（クリックで反映）</label>
           <div id="extSuggestions" class="ext-chips"></div>
         </div>
+        <p id="saveNote" class="save-note"></p>
         <div class="modal-actions">
+          <button id="btnOverwriteSave" class="action-btn primary hidden">元のファイルに上書き保存</button>
           <button id="btnDownloadSingle" class="action-btn primary">ダウンロード保存</button>
         </div>
       </div>

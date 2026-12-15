@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jota-pwa-v8';
+const CACHE_NAME = 'jota-pwa-v9';
 const ASSETS = [
   './',
   './index.html',
@@ -11,7 +11,9 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(ASSETS.map((asset) => cache.add(asset)))
+    )
   );
   self.skipWaiting();
 });
@@ -27,7 +29,66 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+// 共有ターゲット：他アプリから共有されたファイル／テキストをIndexedDBのinboxへ貯め、
+// アプリ側（importShareInbox）がタブとして取り込む
+function openInboxDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('JotaPWAEditorDB', 3);
+    req.onupgradeneeded = (e) => {
+      const database = e.target.result;
+      if (!database.objectStoreNames.contains('state')) {
+        database.createObjectStore('state', { keyPath: 'key' });
+      }
+      if (!database.objectStoreNames.contains('mozcDict')) {
+        database.createObjectStore('mozcDict', { keyPath: 'prefix' });
+      }
+      if (!database.objectStoreNames.contains('inbox')) {
+        database.createObjectStore('inbox', { keyPath: 'id', autoIncrement: true });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function handleShareTarget(request) {
+  const formData = await request.formData();
+  const records = [];
+  for (const file of formData.getAll('files')) {
+    if (file && typeof file.arrayBuffer === 'function' && file.size > 0) {
+      records.push({ name: file.name || 'shared.txt', type: file.type, data: await file.arrayBuffer() });
+    }
+  }
+  const text = [formData.get('title'), formData.get('text'), formData.get('url')]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .join('\n');
+  if (records.length === 0 && text) {
+    records.push({
+      name: '共有メモ.txt',
+      type: 'text/plain',
+      data: new TextEncoder().encode(text).buffer
+    });
+  }
+  if (records.length > 0) {
+    const db = await openInboxDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('inbox', 'readwrite');
+      const store = tx.objectStore('inbox');
+      records.forEach((record) => store.add(record));
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }
+  return Response.redirect(new URL('./index.html', self.location.href).href, 303);
+}
+
 self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
+    event.respondWith(handleShareTarget(event.request));
+    return;
+  }
   if (event.request.method !== 'GET') return;
   event.respondWith(
     caches.match(event.request).then((cached) => {
