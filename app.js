@@ -15,6 +15,7 @@
   // DOM要素
   const editor = document.getElementById('editor');
   const editorHighlight = document.getElementById('editorHighlight');
+  const tabBarWrapper = document.getElementById('tabBarWrapper');
   const tabBar = document.getElementById('tabBar');
   const mainToolbar = document.getElementById('mainToolbar');
   const btnNewTab = document.getElementById('btnNewTab');
@@ -52,9 +53,13 @@
   const fastScrollThumb = document.getElementById('fastScrollThumb');
   const fastScrollTooltip = document.getElementById('fastScrollTooltip');
 
-  // コンテキストメニューUI
+  // コンテキストメニューUI（エディタ用＆タブ欄用）
   const contextMenu = document.getElementById('contextMenu');
+  const ctxToggleSelectLock = document.getElementById('ctxToggleSelectLock');
   const transformSubmenu = document.getElementById('transformSubmenu');
+  const tabContextMenu = document.getElementById('tabContextMenu');
+  const tabCtxSave = document.getElementById('tabCtxSave');
+  const tabCtxClose = document.getElementById('tabCtxClose');
 
   // IME・Mozc変換モーダルUI
   const imeModal = document.getElementById('imeModal');
@@ -120,8 +125,12 @@
 
   // コンテキストメニュー基準座標＆長押し検出
   let lastContextPoint = { x: 0, y: 0 };
+  let lastTabContextPoint = { x: 0, y: 0 };
+  let contextTargetTabId = null;
   let longPressTimer = null;
+  let tabLongPressTimer = null;
   let touchStartPos = { x: 0, y: 0 };
+  let tabTouchStartPos = { x: 0, y: 0 };
   let imeTargetRange = { start: 0, end: 0 };
 
   // 検索状態
@@ -748,6 +757,7 @@
       const el = document.createElement('div');
       el.className = 'tab-item' + (tab.id === activeTabId ? ' active' : '');
       el.role = 'tab';
+      el.dataset.tabId = tab.id;
 
       const titleSpan = document.createElement('span');
       titleSpan.className = 'tab-title';
@@ -973,7 +983,6 @@
       scrollDeltaAcc = 0;
     }
 
-    // すぐにボタンのフォーカスを外し、元の選択範囲を保ったままエディタへフォーカスを移す
     btnSelectLock.blur();
     suppressScrollSelection = true;
     editor.focus({ preventScroll: true });
@@ -1353,9 +1362,9 @@
   }
 
   // ==========================================
-  // 9. コンテキストメニュー（絶対に画面外に出さない）
+  // 9. コンテキストメニュー（エディタ＆タブ欄・絶対に画面外に出さない）
   // ==========================================
-  function repositionContextMenu(x, y) {
+  function repositionMenu(menuEl, x, y) {
     const vv = window.visualViewport;
     const vpLeft = vv ? vv.offsetLeft : 0;
     const vpTop = vv ? vv.offsetTop : 0;
@@ -1363,10 +1372,10 @@
     const vpHeight = vv ? vv.height : window.innerHeight;
     const pad = 8;
 
-    contextMenu.style.maxHeight = Math.max(120, vpHeight - pad * 2) + 'px';
-    contextMenu.style.maxWidth = Math.max(160, vpWidth - pad * 2) + 'px';
+    menuEl.style.maxHeight = Math.max(120, vpHeight - pad * 2) + 'px';
+    menuEl.style.maxWidth = Math.max(160, vpWidth - pad * 2) + 'px';
 
-    const rect = contextMenu.getBoundingClientRect();
+    const rect = menuEl.getBoundingClientRect();
     const minX = vpLeft + pad;
     const maxX = Math.max(minX, vpLeft + vpWidth - rect.width - pad);
     const minY = vpTop + pad;
@@ -1375,12 +1384,25 @@
     const clampedX = Math.min(Math.max(x, minX), maxX);
     const clampedY = Math.min(Math.max(y, minY), maxY);
 
-    contextMenu.style.left = clampedX + 'px';
-    contextMenu.style.top = clampedY + 'px';
+    menuEl.style.left = clampedX + 'px';
+    menuEl.style.top = clampedY + 'px';
   }
 
   function showContextMenu(x, y) {
+    hideTabContextMenu();
     lastContextPoint = { x, y };
+
+    // コンテキストメニューを開く瞬間の選択範囲を退避（メニュー内クリック時の選択ロスト防止）
+    pendingSelectionSnapshot = {
+      start: editor.selectionStart,
+      end: editor.selectionEnd,
+      dir: editor.selectionDirection || 'forward',
+      scrollTop: editor.scrollTop
+    };
+
+    ctxToggleSelectLock.textContent = isSelectLocked ? '選択中解除🔓️' : '選択中🔒️';
+    ctxToggleSelectLock.disabled = false;
+
     const hasSelection = editor.selectionEnd > editor.selectionStart;
     contextMenu.querySelectorAll('[data-action]').forEach((btn) => {
       const act = btn.dataset.action;
@@ -1391,12 +1413,35 @@
 
     transformSubmenu.classList.add('hidden');
     contextMenu.classList.remove('hidden');
-    repositionContextMenu(x, y);
+    repositionMenu(contextMenu, x, y);
   }
 
   function hideContextMenu() {
     contextMenu.classList.add('hidden');
     transformSubmenu.classList.add('hidden');
+  }
+
+  function showTabContextMenu(x, y, targetTabId) {
+    hideContextMenu();
+    lastTabContextPoint = { x, y };
+    contextTargetTabId = targetTabId || null;
+
+    if (contextTargetTabId) {
+      const targetTab = tabs.find((t) => t.id === contextTargetTabId);
+      const label = targetTab ? (targetTab.content.trim() ? deriveTabTitle(targetTab) : targetTab.title) : '';
+      tabCtxSave.textContent = `💾 「${label}」を保存`;
+      tabCtxClose.disabled = false;
+    } else {
+      tabCtxSave.textContent = '💾 現在のタブを保存';
+      tabCtxClose.disabled = true;
+    }
+
+    tabContextMenu.classList.remove('hidden');
+    repositionMenu(tabContextMenu, x, y);
+  }
+
+  function hideTabContextMenu() {
+    tabContextMenu.classList.add('hidden');
   }
 
   function replaceSelectionText(newText) {
@@ -1600,9 +1645,16 @@
     }
 
     const action = btn.dataset.action;
-    const selectedText = editor.value.slice(editor.selectionStart, editor.selectionEnd);
+    const snap = pendingSelectionSnapshot;
+    const selStart = snap ? snap.start : editor.selectionStart;
+    const selEnd = snap ? snap.end : editor.selectionEnd;
+    const selectedText = editor.value.slice(selStart, selEnd);
 
     switch (action) {
+      case 'toggleSelectLock':
+        hideContextMenu();
+        toggleSelectLock();
+        break;
       case 'copy':
         if (selectedText) await copyToClipboard(selectedText);
         hideContextMenu();
@@ -1610,6 +1662,7 @@
       case 'cut':
         if (selectedText) {
           await copyToClipboard(selectedText);
+          editor.setSelectionRange(selStart, selEnd);
           replaceSelectionText('');
         }
         hideContextMenu();
@@ -1617,6 +1670,7 @@
       case 'paste':
         try {
           const clipText = await navigator.clipboard.readText();
+          editor.setSelectionRange(selStart, selEnd);
           replaceSelectionText(clipText);
         } catch (_) {
           alert('ブラウザの権限設定により貼り付けを読み取れませんでした。Ctrl+V / 端末の貼り付け機能をご利用ください。');
@@ -1625,14 +1679,18 @@
         break;
       case 'toggleTransform':
         transformSubmenu.classList.toggle('hidden');
-        repositionContextMenu(lastContextPoint.x, lastContextPoint.y);
+        repositionMenu(contextMenu, lastContextPoint.x, lastContextPoint.y);
         break;
       case 'formatIndent':
+        editor.setSelectionRange(selStart, selEnd);
         formatIndentation(true);
         hideContextMenu();
         break;
       case 'delete':
-        if (selectedText) replaceSelectionText('');
+        if (selectedText) {
+          editor.setSelectionRange(selStart, selEnd);
+          replaceSelectionText('');
+        }
         hideContextMenu();
         break;
       case 'setSearch':
@@ -1657,6 +1715,73 @@
     }
   });
 
+  // タブ欄用コンテキストメニュー操作
+  tabContextMenu.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn || btn.disabled) return;
+
+    const action = btn.dataset.tabAction;
+    hideTabContextMenu();
+
+    switch (action) {
+      case 'newTab':
+        addNewTab();
+        break;
+      case 'saveTab':
+        if (contextTargetTabId && contextTargetTabId !== activeTabId) {
+          switchTab(contextTargetTabId);
+        }
+        openSaveModal('single');
+        break;
+      case 'saveZip':
+        openSaveModal('zip');
+        break;
+      case 'closeTab':
+        if (contextTargetTabId) {
+          closeTab(contextTargetTabId);
+        }
+        break;
+    }
+  });
+
+  // タブ欄：右クリック＆長押し検出
+  tabBarWrapper.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const tabItem = e.target.closest('.tab-item');
+    showTabContextMenu(e.clientX, e.clientY, tabItem ? tabItem.dataset.tabId : null);
+  });
+
+  tabBarWrapper.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    tabTouchStartPos = { x: t.clientX, y: t.clientY };
+    const tabItem = e.target.closest('.tab-item');
+    const targetId = tabItem ? tabItem.dataset.tabId : null;
+    if (tabLongPressTimer) clearTimeout(tabLongPressTimer);
+    tabLongPressTimer = setTimeout(() => {
+      showTabContextMenu(tabTouchStartPos.x, tabTouchStartPos.y, targetId);
+    }, 520);
+  }, { passive: true });
+
+  tabBarWrapper.addEventListener('touchmove', (e) => {
+    if (!tabLongPressTimer || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (Math.hypot(t.clientX - tabTouchStartPos.x, t.clientY - tabTouchStartPos.y) > 10) {
+      clearTimeout(tabLongPressTimer);
+      tabLongPressTimer = null;
+    }
+  }, { passive: true });
+
+  const cancelTabLongPress = () => {
+    if (tabLongPressTimer) {
+      clearTimeout(tabLongPressTimer);
+      tabLongPressTimer = null;
+    }
+  };
+  tabBarWrapper.addEventListener('touchend', cancelTabLongPress);
+  tabBarWrapper.addEventListener('touchcancel', cancelTabLongPress);
+
+  // エディタ：右クリック＆長押し検出
   editor.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     showContextMenu(e.clientX, e.clientY);
@@ -1695,6 +1820,9 @@
   document.addEventListener('pointerdown', (e) => {
     if (!contextMenu.classList.contains('hidden') && !contextMenu.contains(e.target)) {
       hideContextMenu();
+    }
+    if (!tabContextMenu.classList.contains('hidden') && !tabContextMenu.contains(e.target)) {
+      hideTabContextMenu();
     }
   });
 
@@ -2095,7 +2223,21 @@
   // ==========================================
   // 13. 保存モーダル制御
   // ==========================================
-  function openSaveModal() {
+  function setSaveModalMode(mode) {
+    if (mode === 'zip') {
+      modeZip.classList.add('active');
+      modeSingle.classList.remove('active');
+      zipSaveView.classList.remove('hidden');
+      singleSaveView.classList.add('hidden');
+    } else {
+      modeSingle.classList.add('active');
+      modeZip.classList.remove('active');
+      singleSaveView.classList.remove('hidden');
+      zipSaveView.classList.add('hidden');
+    }
+  }
+
+  function openSaveModal(initialMode = 'single') {
     saveWorkspaceImmediate();
     const activeTab = getActiveTab();
     const { filename, detected } = suggestFilenameForTab(activeTab);
@@ -2144,6 +2286,7 @@
       zipTabList.appendChild(row);
     });
 
+    setSaveModalMode(initialMode);
     saveModal.classList.remove('hidden');
   }
 
@@ -2320,7 +2463,7 @@
       searchInput.focus();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      openSaveModal();
+      openSaveModal('single');
     }
   });
 
@@ -2350,14 +2493,20 @@
     updateFastScrollbar();
     syncHighlightScroll();
     if (!contextMenu.classList.contains('hidden')) {
-      repositionContextMenu(lastContextPoint.x, lastContextPoint.y);
+      repositionMenu(contextMenu, lastContextPoint.x, lastContextPoint.y);
+    }
+    if (!tabContextMenu.classList.contains('hidden')) {
+      repositionMenu(tabContextMenu, lastTabContextPoint.x, lastTabContextPoint.y);
     }
   });
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', () => {
       if (!contextMenu.classList.contains('hidden')) {
-        repositionContextMenu(lastContextPoint.x, lastContextPoint.y);
+        repositionMenu(contextMenu, lastContextPoint.x, lastContextPoint.y);
+      }
+      if (!tabContextMenu.classList.contains('hidden')) {
+        repositionMenu(tabContextMenu, lastTabContextPoint.x, lastTabContextPoint.y);
       }
     });
   }
@@ -2367,9 +2516,8 @@
   });
   window.addEventListener('pagehide', saveWorkspaceImmediate);
 
-  // タップ/クリックでフォーカスが移る前に現在の選択範囲を退避（選択中文字列の維持用）
   btnSelectLock.addEventListener('pointerdown', (e) => {
-    e.preventDefault(); // タップ時にeditorの選択解除やボタンへの不要なフォーカス移動を抑止
+    e.preventDefault();
     pendingSelectionSnapshot = {
       start: editor.selectionStart,
       end: editor.selectionEnd,
@@ -2463,25 +2611,14 @@
   btnReplaceOne.addEventListener('click', replaceOne);
   btnReplaceAll.addEventListener('click', replaceAll);
 
-  btnSaveModal.addEventListener('click', openSaveModal);
+  btnSaveModal.addEventListener('click', () => openSaveModal('single'));
   btnCloseModal.addEventListener('click', () => saveModal.classList.add('hidden'));
   saveModal.addEventListener('click', (e) => {
     if (e.target === saveModal) saveModal.classList.add('hidden');
   });
 
-  modeSingle.addEventListener('click', () => {
-    modeSingle.classList.add('active');
-    modeZip.classList.remove('active');
-    singleSaveView.classList.remove('hidden');
-    zipSaveView.classList.add('hidden');
-  });
-
-  modeZip.addEventListener('click', () => {
-    modeZip.classList.add('active');
-    modeSingle.classList.remove('active');
-    zipSaveView.classList.remove('hidden');
-    singleSaveView.classList.add('hidden');
-  });
+  modeSingle.addEventListener('click', () => setSaveModalMode('single'));
+  modeZip.addEventListener('click', () => setSaveModalMode('zip'));
 
   btnDownloadSingle.addEventListener('click', () => {
     const fname = singleFilename.value.trim() || 'untitled.txt';
