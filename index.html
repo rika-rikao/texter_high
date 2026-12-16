@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>CliPage</title>
-  <link rel="manifest" href="./manifest.json?v=20261216q" />
+  <link rel="manifest" href="./manifest.json?v=20261216r" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261216q" />
+  <link rel="stylesheet" href="./style.css?v=20261216r" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -110,10 +110,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-16q）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-16r）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16q</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16r</span>
     </nav>
 
     <!-- タブバー -->
@@ -173,10 +173,25 @@
         <button type="button" class="sheet-btn" data-sheet-action="colWide" title="選択列を広く">幅＋</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowShort" title="選択行を低く">高−</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowTall" title="選択行を高く">高＋</button>
-        <button type="button" class="sheet-btn" id="sheetSegFilterBtn" data-sheet-action="segFilter" title="範囲ごとに別条件で絞り込む（行／列）">範囲フィルタ</button>
+        <button type="button" class="sheet-btn" id="sheetRangeBtn" data-sheet-action="rangeMode" title="ドラッグでセル範囲を選択">範囲選択</button>
+        <button type="button" class="sheet-btn" id="sheetSegFilterBtn" data-sheet-action="segFilter" title="選択範囲にフィルタを設定">範囲フィルタ</button>
         <button type="button" class="sheet-btn" id="sheetFilterBtn" data-sheet-action="filter" title="列ごとの絞り込み">フィルタ</button>
         <button type="button" class="sheet-btn" id="sheetFreezeBtn" data-sheet-action="freeze" title="選択セルの上と左を固定／解除">枠固定</button>
         <span id="sheetInfo" class="sheet-info"></span>
+      </div>
+      <div id="segPanel" class="seg-panel hidden">
+        <div class="seg-panel-head">
+          <span id="segPanelTitle"></span>
+          <button type="button" class="sheet-btn" id="segAxisRow">行を絞る</button>
+          <button type="button" class="sheet-btn" id="segAxisCol">列を絞る</button>
+        </div>
+        <div id="segPanelCriteria" class="seg-panel-criteria"></div>
+        <div class="seg-panel-actions">
+          <button type="button" class="sheet-btn" id="segPanelApply">フィルタ適用</button>
+          <button type="button" class="sheet-btn" id="segPanelClear">この範囲のフィルタ解除</button>
+          <button type="button" class="sheet-btn" id="segPanelClose">閉じる</button>
+        </div>
+        <div id="segPanelList" class="seg-list"></div>
       </div>
       <div id="sheetScroll" class="sheet-scroll" tabindex="0">
         <table id="sheetTable" class="sheet-table"></table>
@@ -448,7 +463,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16q</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16r</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -458,6 +473,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261216q"></script>
+  <script src="./app.js?v=20261216r"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-16q';
+  const APP_VERSION = '2026-12-16r';
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -1919,6 +1919,7 @@
     return v;
   }
   // 枠固定（選択セルの上・左を固定）
+  let sheetRange = null;
   function sheetFilters() {
     const tab = getActiveTab();
     return (tab && tab.sheetFilters) || {};
@@ -2056,7 +2057,31 @@
     return `${seg.from + 1}〜${seg.to + 1}行／見出し${colName(seg.header)}列より右 ${crit}`;
   }
   function renderSegList() {
+    const panelList = document.getElementById('segPanelList');
+    if (panelList) {
+      const segs0 = sheetFilterSegments();
+      panelList.innerHTML = segs0.length ? '' : '';
+      segs0.forEach((seg, idx) => {
+        const item = document.createElement('div');
+        item.className = 'seg-list-item';
+        const span = document.createElement('span');
+        span.textContent = segSummary(seg);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sheet-btn';
+        btn.textContent = '削除';
+        btn.addEventListener('click', () => {
+          getActiveTab().sheetFilterSegments.splice(idx, 1);
+          renderSheet();
+          renderSegList();
+          scheduleSave();
+        });
+        item.append(span, btn);
+        panelList.appendChild(item);
+      });
+    }
     const list = document.getElementById('segList');
+    if (!list) return;
     const segs = sheetFilterSegments();
     list.innerHTML = segs.length ? '' : '<div>まだありません</div>';
     segs.forEach((seg, idx) => {
@@ -2206,6 +2231,7 @@
         const frozenCol = c < freeze.cols;
         const cls = [
           r === sheet.selR && c === sheet.selC ? 'sheet-selected' : '',
+          sheetRange && r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2 ? 'sheet-in-range' : '',
           frozenCol ? 'sheet-frozen-col' : '',
           frozenRow ? 'sheet-frozen-row' : '',
           frozenCol && c === freeze.cols - 1 ? 'sheet-frozen-edge-r' : '',
@@ -2368,7 +2394,22 @@
     const { selR, selC } = sheet;
     switch (action) {
       case 'textView': setTableView(false); break;
-      case 'segFilter': openSegFilter(); break;
+      case 'rangeMode': {
+        sheetRangeMode = !sheetRangeMode;
+        document.body.classList.toggle('sheet-range-mode', sheetRangeMode);
+        document.getElementById('sheetRangeBtn').classList.toggle('active', sheetRangeMode);
+        showToast(sheetRangeMode ? 'ドラッグで範囲を選択してください' : '範囲選択を終了しました');
+        break;
+      }
+      case 'segFilter':
+        if (sheetRange) openSegPanel();
+        else {
+          sheetRangeMode = true;
+          document.body.classList.add('sheet-range-mode');
+          document.getElementById('sheetRangeBtn').classList.add('active');
+          showToast('ドラッグで範囲を選ぶか、列・行の見出しをタップしてください');
+        }
+        break;
       case 'filter': {
         const tab = getActiveTab();
         tab.sheetFilterOn = !tab.sheetFilterOn;
@@ -2523,6 +2564,139 @@
     input.setSelectionRange(formulaPick.end, formulaPick.end);
   });
 
+  // セル範囲選択（ドラッグ／見出しタップ）と、その範囲へのフィルタ設定
+  let sheetRangeMode = false;
+  let sheetRangeDrag = null;
+  let suppressSheetClickUntil = 0;
+  function setSheetRange(r1, c1, r2, c2) {
+    sheetRange = {
+      r1: Math.min(r1, r2), c1: Math.min(c1, c2),
+      r2: Math.max(r1, r2), c2: Math.max(c1, c2)
+    };
+    sheetTable.querySelectorAll('td.sheet-in-range').forEach((el) => el.classList.remove('sheet-in-range'));
+    sheetTable.querySelectorAll('td[data-r]').forEach((td) => {
+      const r = Number(td.dataset.r);
+      const c = Number(td.dataset.c);
+      if (r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2) {
+        td.classList.add('sheet-in-range');
+      }
+    });
+  }
+  function clearSheetRange() {
+    sheetRange = null;
+    sheetTable.querySelectorAll('td.sheet-in-range').forEach((el) => el.classList.remove('sheet-in-range'));
+  }
+  tableView.addEventListener('pointerdown', (e) => {
+    if (!sheet) return;
+    const td = e.target.closest('td[data-r]');
+    if (!td) return;
+    if (formulaEditingInput() && formulaPickContext(formulaEditingInput())) return;
+    if (!sheetRangeMode && e.pointerType !== 'mouse') return;
+    if (td.querySelector('.sheet-cell-input')) return;
+    sheetRangeDrag = { r: Number(td.dataset.r), c: Number(td.dataset.c), moved: false, mode: sheetRangeMode };
+    if (sheetRangeMode) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSheetRange(sheetRangeDrag.r, sheetRangeDrag.c, sheetRangeDrag.r, sheetRangeDrag.c);
+    }
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (!sheetRangeDrag) return;
+    if (e.pointerType !== 'mouse' && !sheetRangeDrag.mode) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const td = el && el.closest ? el.closest('td[data-r]') : null;
+    if (!td) return;
+    const r = Number(td.dataset.r);
+    const c = Number(td.dataset.c);
+    if (r !== sheetRangeDrag.r || c !== sheetRangeDrag.c) sheetRangeDrag.moved = true;
+    if (sheetRangeDrag.moved) setSheetRange(sheetRangeDrag.r, sheetRangeDrag.c, r, c);
+  });
+  window.addEventListener('pointerup', () => {
+    if (!sheetRangeDrag) return;
+    if (sheetRangeDrag.moved || sheetRangeDrag.mode) suppressSheetClickUntil = Date.now() + 350;
+    sheetRangeDrag = null;
+  });
+  // 範囲フィルタパネル
+  let segPanelAxis = 'row';
+  function openSegPanel(axis) {
+    if (!sheet || !sheetRange) return;
+    segPanelAxis = axis || segPanelAxis;
+    document.getElementById('segPanel').classList.remove('hidden');
+    buildSegPanel();
+  }
+  function buildSegPanel() {
+    if (!sheetRange) return;
+    const { r1, c1, r2, c2 } = sheetRange;
+    document.getElementById('segPanelTitle').textContent =
+      `範囲 ${colName(c1)}${r1 + 1}:${colName(c2)}${r2 + 1}`;
+    document.getElementById('segAxisRow').classList.toggle('active', segPanelAxis === 'row');
+    document.getElementById('segAxisCol').classList.toggle('active', segPanelAxis === 'col');
+    const wrap = document.getElementById('segPanelCriteria');
+    wrap.innerHTML = '';
+    const existing = sheetFilterSegments().find((seg) => seg.axis === segPanelAxis &&
+      seg.header === (segPanelAxis === 'row' ? r1 : c1) &&
+      seg.from === (segPanelAxis === 'row' ? c1 : r1) &&
+      seg.to === (segPanelAxis === 'row' ? c2 : r2));
+    const from = segPanelAxis === 'row' ? c1 : r1;
+    const to = segPanelAxis === 'row' ? c2 : r2;
+    for (let i = from; i <= to; i++) {
+      const headVal = segPanelAxis === 'row' ? sheetDisplayValue(r1, i) : sheetDisplayValue(i, c1);
+      const label = document.createElement('label');
+      const span = document.createElement('span');
+      span.textContent = (segPanelAxis === 'row' ? colName(i) : (i + 1) + '行') +
+        (headVal ? `（${headVal}）` : '');
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.dataset.segIndex = i;
+      input.placeholder = '部分一致 / >=80';
+      input.value = (existing && existing.criteria[i]) || '';
+      label.append(span, input);
+      wrap.appendChild(label);
+    }
+    renderSegList();
+  }
+  document.getElementById('segAxisRow').addEventListener('click', () => { segPanelAxis = 'row'; buildSegPanel(); });
+  document.getElementById('segAxisCol').addEventListener('click', () => { segPanelAxis = 'col'; buildSegPanel(); });
+  document.getElementById('segPanelClose').addEventListener('click', () => {
+    document.getElementById('segPanel').classList.add('hidden');
+  });
+  document.getElementById('segPanelApply').addEventListener('click', () => {
+    if (!sheetRange) return;
+    const criteria = {};
+    document.querySelectorAll('#segPanelCriteria input').forEach((input) => {
+      if (input.value.trim()) criteria[input.dataset.segIndex] = input.value.trim();
+    });
+    if (!Object.keys(criteria).length) {
+      showToast('条件を1つ以上入れてください');
+      return;
+    }
+    const { r1, c1, r2, c2 } = sheetRange;
+    const seg = segPanelAxis === 'row'
+      ? { axis: 'row', header: r1, from: c1, to: c2, criteria }
+      : { axis: 'col', header: c1, from: r1, to: r2, criteria };
+    const tab = getActiveTab();
+    tab.sheetFilterSegments = (tab.sheetFilterSegments || []).filter((s) =>
+      !(s.axis === seg.axis && s.header === seg.header && s.from === seg.from && s.to === seg.to));
+    tab.sheetFilterSegments.push(seg);
+    renderSheet();
+    buildSegPanel();
+    scheduleSave();
+    showToast('範囲フィルタを適用しました');
+  });
+  document.getElementById('segPanelClear').addEventListener('click', () => {
+    if (!sheetRange) return;
+    const { r1, c1, r2, c2 } = sheetRange;
+    const tab = getActiveTab();
+    tab.sheetFilterSegments = (tab.sheetFilterSegments || []).filter((s) =>
+      !(s.axis === segPanelAxis &&
+        s.header === (segPanelAxis === 'row' ? r1 : c1) &&
+        s.from === (segPanelAxis === 'row' ? c1 : r1) &&
+        s.to === (segPanelAxis === 'row' ? c2 : r2)));
+    renderSheet();
+    buildSegPanel();
+    scheduleSave();
+  });
+
   // 表UIのイベント（要素は静的なので一度だけ登録）
   tableView.addEventListener('pointerdown', (e) => {
     const td = e.target.closest('td[data-r]');
@@ -2576,6 +2750,7 @@
     scheduleSave();
   });
   tableView.addEventListener('click', (e) => {
+    if (Date.now() < suppressSheetClickUntil && !e.target.closest('[data-sheet-action]')) return;
     const btn = e.target.closest('[data-sheet-action]');
     if (btn) { handleSheetAction(btn.dataset.sheetAction); return; }
     const td = e.target.closest('td[data-r]');
@@ -2584,14 +2759,26 @@
           formulaPickContext(formulaPick.input)) return; // 参照ピック直後のクリック
       if (td.querySelector('.sheet-cell-input')) return; // 編集中セルのカーソル移動
       // シングルタップでそのまま編集に入る
+      clearSheetRange();
       selectSheetCell(Number(td.dataset.r), Number(td.dataset.c), false);
       startSheetCellEdit();
       return;
     }
     const colHead = e.target.closest('thead th[data-col]');
-    if (colHead && sheet) { selectSheetCell(sheet.selR, Number(colHead.dataset.col), false); sheetScroll.focus(); return; }
+    if (colHead && sheet) {
+      const c = Number(colHead.dataset.col);
+      selectSheetCell(0, c, false);
+      setSheetRange(0, c, sheet.rows.length - 1, c);
+      openSegPanel('row');
+      return;
+    }
     const rowHead = e.target.closest('th[data-row]');
-    if (rowHead && sheet) { selectSheetCell(Number(rowHead.dataset.row), sheet.selC, false); sheetScroll.focus(); }
+    if (rowHead && sheet) {
+      const r = Number(rowHead.dataset.row);
+      selectSheetCell(r, 0, false);
+      setSheetRange(r, 0, r, sheet.cols - 1);
+      openSegPanel('col');
+    }
   });
   sheetScroll.addEventListener('keydown', (e) => {
     if (!sheet || e.target.closest('input, textarea')) return;
