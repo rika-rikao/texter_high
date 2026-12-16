@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>JotaPWA Editor</title>
-  <link rel="manifest" href="./manifest.json?v=20261216c" />
+  <link rel="manifest" href="./manifest.json?v=20261216f" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261216c" />
+  <link rel="stylesheet" href="./style.css?v=20261216f" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -65,16 +65,17 @@
           <button type="button" class="menu-item" data-menu-action="toolbar" id="menuToolbar">ツールバー</button>
           <button type="button" class="menu-item" data-menu-action="lineNumbers" id="menuLineNumbers">行番号</button>
           <button type="button" class="menu-item" data-menu-action="wrap" id="menuWrap">文字列の折返し</button>
+          <button type="button" class="menu-item" data-menu-action="tableView" id="menuTableView">表計算表示（CSV/TSV）</button>
           <button type="button" class="menu-item" data-menu-action="theme">テーマ切替（ダーク／ライト）</button>
         </div>
       </div>
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">JotaPWA Editor について（2026-12-16c）</button>
+          <button type="button" class="menu-item" data-menu-action="about">JotaPWA Editor について（2026-12-16f）</button>
         </div>
       </div>
-      <span class="menu-bar-title">JotaPWA Editor</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16c</span>
+      <span class="menu-bar-title">JotaPWA Editor</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16f</span>
     </nav>
 
     <!-- タブバー -->
@@ -146,8 +147,32 @@
       </div>
     </section>
 
+    <!-- 表計算表示（CSV/TSV） -->
+    <section id="tableView" class="table-view hidden" aria-label="表計算表示">
+      <div class="sheet-formula-bar">
+        <span id="sheetCellRef" class="sheet-cell-ref">A1</span>
+        <textarea id="sheetFormulaInput" rows="1" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="セルの値"></textarea>
+        <button type="button" id="sheetNewlineBtn" class="sheet-btn sheet-newline-btn" title="セル内に改行を入れる">↵改行</button>
+        <button type="button" class="sheet-btn sheet-text-btn" data-sheet-action="textView">テキスト表示</button>
+      </div>
+      <div class="sheet-toolbar">
+        <button type="button" class="sheet-btn" data-sheet-action="addRow">＋行</button>
+        <button type="button" class="sheet-btn" data-sheet-action="addCol">＋列</button>
+        <button type="button" class="sheet-btn" data-sheet-action="delRow">−行</button>
+        <button type="button" class="sheet-btn" data-sheet-action="delCol">−列</button>
+        <button type="button" class="sheet-btn" data-sheet-action="sortAsc" title="選択列で昇順（見出し行は固定）">昇順</button>
+        <button type="button" class="sheet-btn" data-sheet-action="sortDesc" title="選択列で降順（見出し行は固定）">降順</button>
+        <label class="sheet-header-toggle"><input id="sheetHeaderFixed" type="checkbox" checked />見出し行</label>
+        <button type="button" class="sheet-btn" id="sheetWrapBtn" data-sheet-action="wrapToggle" title="セル内折り返し ON/OFF">折返し</button>
+        <span id="sheetInfo" class="sheet-info"></span>
+      </div>
+      <div id="sheetScroll" class="sheet-scroll" tabindex="0">
+        <table id="sheetTable" class="sheet-table"></table>
+      </div>
+    </section>
+
     <!-- エディタ領域（ハイライト背面レイヤー＋テキストエリア＋高速スクロールバー） -->
-    <main class="editor-wrapper">
+    <main class="editor-wrapper" id="editorWrapper">
       <div id="lineGutter" class="line-gutter" aria-hidden="true"><div id="lineGutterInner" class="line-gutter-inner"></div></div>
       <div class="editor-surface">
         <pre id="editorHighlight" class="editor-layer editor-highlight" aria-hidden="true"></pre>
@@ -374,7 +399,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16c</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16f</strong></p>
         <p class="save-note">ファイル／ZIPの往復ができるPWAテキストエディタです。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -384,6 +409,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261216c"></script>
+  <script src="./app.js?v=20261216f"></script>
 </body>
 </html>

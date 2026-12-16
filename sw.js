@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jota-pwa-20261216c';
+const CACHE_NAME = 'jota-pwa-20261216f';
 const ASSETS = [
   './',
   './index.html',
