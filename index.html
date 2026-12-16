@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>CliPage</title>
-  <link rel="manifest" href="./manifest.json?v=20261216j" />
+  <link rel="manifest" href="./manifest.json?v=20261216p" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261216j" />
+  <link rel="stylesheet" href="./style.css?v=20261216p" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -101,16 +101,19 @@
           <button type="button" class="menu-item" data-menu-action="wrap" id="menuWrap">文字列の折返し</button>
           <button type="button" class="menu-item" data-menu-action="tableView" id="menuTableView">表計算表示（CSV/TSV）</button>
           <button type="button" class="menu-item" data-menu-action="vertical" id="menuVertical">縦書き</button>
+          <button type="button" class="menu-item" data-menu-action="whitespace" id="menuWhitespace">空白・改行表示</button>
+          <button type="button" class="menu-item" data-menu-action="pinLine" id="menuPinLine">現在の行を上部に固定</button>
+          <button type="button" class="menu-item" data-menu-action="manuscript" id="menuManuscript">原稿用紙（20×20）</button>
           <button type="button" class="menu-item" data-menu-action="theme">テーマ切替（ダーク／ライト）</button>
         </div>
       </div>
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-16j）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-16p）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16j</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16p</span>
     </nav>
 
     <!-- タブバー -->
@@ -170,6 +173,8 @@
         <button type="button" class="sheet-btn" data-sheet-action="colWide" title="選択列を広く">幅＋</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowShort" title="選択行を低く">高−</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowTall" title="選択行を高く">高＋</button>
+        <button type="button" class="sheet-btn" id="sheetFilterBtn" data-sheet-action="filter" title="列ごとの絞り込み">フィルタ</button>
+        <button type="button" class="sheet-btn" id="sheetFreezeBtn" data-sheet-action="freeze" title="選択セルの上と左を固定／解除">枠固定</button>
         <span id="sheetInfo" class="sheet-info"></span>
       </div>
       <div id="sheetScroll" class="sheet-scroll" tabindex="0">
@@ -178,6 +183,11 @@
     </section>
 
     <!-- エディタ領域（ハイライト背面レイヤー＋テキストエリア＋高速スクロールバー） -->
+    <div id="pinnedLineBar" class="pinned-line-bar hidden" title="タップでこの行へ移動">
+      <span class="pinned-line-pin">📌</span><span id="pinnedLineNum" class="pinned-line-num"></span><span id="pinnedLineText" class="pinned-line-text"></span>
+      <button type="button" id="pinnedLineClose" class="pinned-line-close" title="固定を解除">✕</button>
+    </div>
+
     <main class="editor-wrapper" id="editorWrapper">
       <div id="lineGutter" class="line-gutter" aria-hidden="true"><div id="lineGutterInner" class="line-gutter-inner"></div></div>
       <div class="editor-surface">
@@ -191,6 +201,11 @@
           autocorrect="off"
           placeholder="ここにテキストを入力..."
         ></textarea>
+      </div>
+
+      <div id="manuscriptWrap" class="manuscript-wrap">
+        <div class="manuscript-bar"><span>原稿用紙 20×20</span><button type="button" id="manuscriptClose" class="sheet-btn">通常表示に戻る</button></div>
+        <div id="manuscriptView" class="manuscript-view"></div>
       </div>
 
       <!-- 高速スクロールバー -->
@@ -405,7 +420,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16j</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16p</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -415,6 +430,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261216j"></script>
+  <script src="./app.js?v=20261216p"></script>
 </body>
 </html>

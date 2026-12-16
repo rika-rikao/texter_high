@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-16j';
+  const APP_VERSION = '2026-12-16p';
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -269,6 +269,7 @@
       activeTab.selectionStart = editor.selectionStart;
       activeTab.selectionEnd = editor.selectionEnd;
       activeTab.scrollTop = editor.scrollTop;
+      activeTab.scrollLeftOffset = isVertical ? verticalOffset() : (activeTab.scrollLeftOffset || 0);
     }
 
     const payload = {
@@ -683,8 +684,41 @@
     }
   }
 
+  let pinTrackText = null;
+  let pinTrackTabId = null;
+  function trackPinnedLine(text) {
+    const tab = getActiveTab();
+    if (!tab) { pinTrackText = text; pinTrackTabId = null; return; }
+    if (pinTrackTabId !== tab.id || pinTrackText === null) {
+      pinTrackText = text; pinTrackTabId = tab.id; return;
+    }
+    const old = pinTrackText;
+    pinTrackText = text;
+    if (old === text || !tab.pinnedLine) return;
+    // 共通の前後を除いた変更範囲を求める
+    let p = 0;
+    const maxP = Math.min(old.length, text.length);
+    while (p < maxP && old[p] === text[p]) p++;
+    let suf = 0;
+    while (suf < maxP - p && old[old.length - 1 - suf] === text[text.length - 1 - suf]) suf++;
+    const oldMid = old.slice(p, old.length - suf);
+    const newMid = text.slice(p, text.length - suf);
+    // 固定行の開始位置（旧テキスト）
+    const lines = old.split('\n');
+    const pinIdx = Math.min(tab.pinnedLine, lines.length) - 1;
+    let pinStart = 0;
+    for (let i = 0; i < pinIdx; i++) pinStart += lines[i].length + 1;
+    if (p + oldMid.length <= pinStart) {
+      const delta = (newMid.split('\n').length - 1) - (oldMid.split('\n').length - 1);
+      if (delta !== 0) {
+        tab.pinnedLine = Math.max(1, tab.pinnedLine + delta);
+        scheduleSave();
+      }
+    }
+  }
   function renderHighlight() {
     const text = editor.value;
+    trackPinnedLine(text);
     const len = text.length;
 
     const stack = [];
@@ -765,6 +799,13 @@
       }
 
       const ch = text[i];
+      if (showWhitespace && (ch === ' ' || ch === '\u3000' || ch === '\t' || ch === '\n')) {
+        if (ch === ' ') out.push('<span class="hl-ws">·</span>');
+        else if (ch === '\u3000') out.push('<span class="hl-ws">□</span>');
+        else if (ch === '\t') out.push('<span class="hl-ws">→ </span>');
+        else out.push('<span class="hl-ws">↵</span>\n');
+        continue;
+      }
       if (bracketInfo.has(i)) {
         const info = bracketInfo.get(i);
         const classes = [];
@@ -784,9 +825,169 @@
     out.push('\u200b');
 
     editorHighlight.innerHTML = out.join('');
+    updatePinnedLineBar();
+    if (isManuscript) renderManuscript();
     syncHighlightScroll();
     maybeScheduleLineNumbers();
   }
+
+  // 指定行固定（タブごとに1行、上部バーに常時表示）
+  function updatePinnedLineBar() {
+    const bar = document.getElementById('pinnedLineBar');
+    if (!bar) return;
+    const tab = getActiveTab();
+    const line = tab && tab.pinnedLine;
+    if (!line) { bar.classList.add('hidden'); return; }
+    const lines = editor.value.split('\n');
+    const idx = Math.min(line, lines.length) - 1;
+    document.getElementById('pinnedLineNum').textContent = (idx + 1) + ':';
+    document.getElementById('pinnedLineText').textContent = lines[idx] || '（空行）';
+    bar.classList.remove('hidden');
+  }
+  function togglePinCurrentLine() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const line = editor.value.slice(0, editor.selectionStart).split('\n').length;
+    if (tab.pinnedLine === line) {
+      delete tab.pinnedLine;
+      showToast('行の固定を解除しました');
+    } else {
+      tab.pinnedLine = line;
+      showToast(line + '行目を上部に固定しました');
+    }
+    updatePinnedLineBar();
+    scheduleSave();
+  }
+  document.getElementById('pinnedLineBar').addEventListener('click', (e) => {
+    if (e.target.id === 'pinnedLineClose') {
+      const tab = getActiveTab();
+      if (tab) delete tab.pinnedLine;
+      updatePinnedLineBar();
+      scheduleSave();
+      return;
+    }
+    const tab = getActiveTab();
+    if (tab && tab.pinnedLine) jumpToLine(tab.pinnedLine);
+  });
+
+  // 原稿用紙モード（20字×20行・縦書き）。入力は背後のエディタが受け、表示だけ格子にする。
+  let isManuscript = localStorage.getItem('jota_pwa_manuscript') === '1';
+  const MS_ROWS = 20;
+  const MS_COLS = 20;
+  const MS_NO_LINE_START = '、。）」』】〕〉》・ー…‥？！?!っゃゅょぁぃぅぇぉッャュョァィゥェォヵヶ';
+  function setManuscript(on) {
+    // 表計算表示中は原稿用紙の置き場所（エディタ側）が隠れているので、先にテキスト表示へ戻す
+    if (on && isTableMode()) setTableView(false);
+    isManuscript = on;
+    localStorage.setItem('jota_pwa_manuscript', on ? '1' : '0');
+    document.body.classList.toggle('manuscript-mode', on);
+    if (on) renderManuscript();
+  }
+  function renderManuscript() {
+    const view = document.getElementById('manuscriptView');
+    if (!view || !isManuscript) return;
+    const text = editor.value;
+    const caret = editor.selectionStart;
+    // 列への割り付け（改行で次の列、行頭禁則は前マスへぶら下げ）
+    const columns = [[]];
+    let col = columns[0];
+    // サロゲートペア（𠮷・絵文字等）を1マスに収めるためコードポイント単位で進む
+    for (let i = 0; i < text.length;) {
+      const ch = String.fromCodePoint(text.codePointAt(i));
+      const endIndex = i + ch.length - 1;
+      i += ch.length;
+      if (ch === '\n') {
+        col.push({ text: '↵', index: endIndex, endIndex, mark: true });
+        col = [];
+        columns.push(col);
+        continue;
+      }
+      if (col.length >= MS_ROWS) {
+        if (MS_NO_LINE_START.includes(ch) && col.length) {
+          col[col.length - 1].text += ch;
+          col[col.length - 1].endIndex = endIndex;
+          continue;
+        }
+        col = [];
+        columns.push(col);
+      }
+      col.push({ text: ch, index: endIndex - ch.length + 1, endIndex });
+    }
+    const pages = [];
+    for (let p = 0; p < columns.length; p += MS_COLS) pages.push(columns.slice(p, p + MS_COLS));
+    if (!pages.length) pages.push([[]]);
+    let html = '';
+    pages.forEach((pageCols, pi) => {
+      html += `<div class="ms-page" data-page="${pi}">`;
+      for (let c = 0; c < MS_COLS; c++) {
+        const cells = pageCols[c] || [];
+        html += '<div class="ms-col">';
+        for (let r = 0; r < MS_ROWS; r++) {
+          const cell = cells[r];
+          if (!cell) {
+            html += '<div class="ms-cell"></div>';
+          } else {
+            const isCaret = caret > cell.index && caret <= (cell.endIndex ?? cell.index) + 1 ||
+              (caret === cell.index);
+            html += `<div class="ms-cell${cell.mark ? ' ms-mark' : ''}${isCaret ? ' ms-caret' : ''}" data-index="${cell.index}">${escapeHtml(cell.text)}</div>`;
+          }
+        }
+        html += '</div>';
+      }
+      html += `<div class="ms-page-num">${pi + 1} / ${pages.length}枚・${Array.from(text.replace(/\n/g, '')).length}字</div></div>`;
+    });
+    view.innerHTML = html;
+    const caretEl = view.querySelector('.ms-caret');
+    if (caretEl) caretEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  sheetTable.addEventListener('input', (e) => {
+    const input = e.target.closest('.sheet-filter-input');
+    if (!input) return;
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.sheetFilters = tab.sheetFilters || {};
+    const c = input.dataset.filterCol;
+    if (input.value) tab.sheetFilters[c] = input.value;
+    else delete tab.sheetFilters[c];
+    scheduleSave();
+    // 入力欄を再描画で壊さないよう、行だけ更新する
+    clearTimeout(sheetTable._filterTimer);
+    sheetTable._filterTimer = setTimeout(() => {
+      const activeCol = document.activeElement && document.activeElement.dataset
+        ? document.activeElement.dataset.filterCol : null;
+      const pos = document.activeElement ? document.activeElement.selectionStart : null;
+      renderSheet();
+      if (activeCol !== null && activeCol !== undefined) {
+        const next = sheetTable.querySelector(`.sheet-filter-input[data-filter-col="${activeCol}"]`);
+        if (next) { next.focus(); if (pos !== null) next.setSelectionRange(pos, pos); }
+      }
+    }, 350);
+  });
+  document.getElementById('manuscriptView').addEventListener('click', (e) => {
+    const cell = e.target.closest('.ms-cell[data-index]');
+    if (!cell) return;
+    const idx = Number(cell.dataset.index);
+    editor.focus();
+    editor.setSelectionRange(idx, idx);
+    renderManuscript();
+  });
+  document.getElementById('manuscriptClose').addEventListener('click', () => setManuscript(false));
+  if (sheetHeaderFixed) sheetHeaderFixed.addEventListener('change', () => { if (sheet) renderSheet(); });
+  if (isManuscript) document.body.classList.add('manuscript-mode');
+  document.addEventListener('selectionchange', () => {
+    if (isManuscript && document.activeElement === editor) {
+      const view = document.getElementById('manuscriptView');
+      view.querySelectorAll('.ms-caret').forEach((el) => el.classList.remove('ms-caret'));
+      const caret = editor.selectionStart;
+      let best = null;
+      view.querySelectorAll('.ms-cell[data-index]').forEach((el) => {
+        if (Number(el.dataset.index) < caret) best = el;
+        else if (Number(el.dataset.index) === caret && !best) best = el;
+      });
+      if (best) best.classList.add('ms-caret');
+    }
+  });
+
 
   // ==========================================
   // 3.5 行番号ガター（折返し行の高さに追随）
@@ -905,7 +1106,12 @@
       ? lineOffsets[target - 1]
       : (target - 1) * lineHeight + (parseFloat(style.paddingTop) || 0);
     suppressScrollSelection = true;
-    editor.scrollTop = Math.max(0, y - lineHeight);
+    if (isVertical) {
+      // 縦書きでは行は右から左へ並ぶ。対象行が右端付近に来るよう横スクロール
+      setVerticalOffset((target - 2) * lineHeight);
+    } else {
+      editor.scrollTop = Math.max(0, y - lineHeight);
+    }
     lastScrollTop = editor.scrollTop;
     setTimeout(() => { suppressScrollSelection = false; }, 50);
     syncHighlightScroll();
@@ -1079,6 +1285,7 @@
       prev.selectionStart = editor.selectionStart;
       prev.selectionEnd = editor.selectionEnd;
       prev.scrollTop = editor.scrollTop;
+      if (isVertical) prev.scrollLeftOffset = verticalOffset();
     }
 
     activeTabId = id;
@@ -1089,6 +1296,7 @@
     editor.value = next.content;
     editor.setSelectionRange(next.selectionStart || 0, next.selectionEnd || 0);
     editor.scrollTop = next.scrollTop || 0;
+    if (isVertical) setVerticalOffset(next.scrollLeftOffset || 0);
     lastScrollTop = editor.scrollTop;
     scrollDeltaAcc = 0;
     setTimeout(() => { suppressScrollSelection = false; }, 50);
@@ -1429,24 +1637,393 @@
     });
     if (kind === 'col') tab.sheetColWidths = next; else tab.sheetRowHeights = next;
   }
+  // 関数計算（=SUM(A1:A3) 等）。表示は計算結果、編集・保存は式のまま。
+  function sheetCellRaw(r, c) {
+    return (sheet && sheet.rows[r] && sheet.rows[r][c]) ?? '';
+  }
+  function sheetDisplayValue(r, c, seen) {
+    const raw = sheetCellRaw(r, c);
+    if (typeof raw !== 'string' || !raw.startsWith('=')) return raw;
+    try {
+      const v = evalSheetFormula(raw.slice(1), seen || new Set([r + ',' + c]));
+      return formatSheetNumber(v);
+    } catch (e) {
+      return e && e.message === 'circular' ? '#循環' : '#ERR';
+    }
+  }
+  function formatSheetNumber(v) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return String(v);
+    return String(Math.round(v * 1e10) / 1e10);
+  }
+  function sheetRefToRC(ref) {
+    const m = ref.replace(/\$/g, '').match(/^([A-Za-z]+)([0-9]+)$/);
+    if (!m) throw new Error('ref');
+    let c = 0;
+    for (const ch of m[1].toUpperCase()) c = c * 26 + (ch.charCodeAt(0) - 64);
+    return { r: Number(m[2]) - 1, c: c - 1 };
+  }
+  function sheetNumericValue(r, c, seen) {
+    const raw = sheetCellRaw(r, c);
+    if (typeof raw === 'string' && raw.startsWith('=')) {
+      const key = r + ',' + c;
+      if (seen.has(key)) throw new Error('circular');
+      seen.add(key);
+      const v = evalSheetFormula(raw.slice(1), seen);
+      seen.delete(key);
+      return v;
+    }
+    const n = Number(String(raw).replace(/,/g, ''));
+    return String(raw).trim() === '' || !Number.isFinite(n) ? 0 : n;
+  }
+  function sheetValue(r, c, seen) {
+    const raw = sheetCellRaw(r, c);
+    if (typeof raw === 'string' && raw.startsWith('=')) {
+      const key = r + ',' + c;
+      if (seen.has(key)) throw new Error('circular');
+      seen.add(key);
+      const v = evalSheetFormula(raw.slice(1), seen);
+      seen.delete(key);
+      return v;
+    }
+    const n = Number(String(raw).replace(/,/g, ''));
+    return String(raw).trim() !== '' && Number.isFinite(n) ? n : raw;
+  }
+  function matchSheetCriteria(raw, criteria) {
+    const crit = String(criteria);
+    const m = crit.match(/^(>=|<=|<>|!=|=|>|<)(.*)$/);
+    const op = m ? m[1] : '=';
+    const target = m ? m[2] : crit;
+    const rawNum = Number(String(raw).replace(/,/g, ''));
+    const tgtNum = Number(target.replace(/,/g, ''));
+    const numeric = String(raw).trim() !== '' && Number.isFinite(rawNum) && target.trim() !== '' && Number.isFinite(tgtNum);
+    const a = numeric ? rawNum : String(raw);
+    const b = numeric ? tgtNum : target;
+    switch (op) {
+      case '=': return numeric ? a === b : String(raw) === target || wildcardMatch(String(raw), target);
+      case '<>': case '!=': return numeric ? a !== b : String(raw) !== target;
+      case '>': return a > b;
+      case '<': return a < b;
+      case '>=': return a >= b;
+      case '<=': return a <= b;
+      default: return false;
+    }
+  }
+  function wildcardMatch(value, pattern) {
+    if (!/[*?]/.test(pattern)) return false;
+    const re = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
+    return re.test(value);
+  }
+  function evalSheetFormula(src, seen) {
+    let i = 0;
+    const peek = () => src[i];
+    const skip = () => { while (src[i] === ' ' || src[i] === '\t') i++; };
+    const num = (v) => {
+      if (typeof v === 'number') return v;
+      const n = Number(String(v).replace(/,/g, ''));
+      return Number.isFinite(n) ? n : 0;
+    };
+    function parseComparison() {
+      const left = parseExpr();
+      skip();
+      const m = src.slice(i).match(/^(>=|<=|<>|!=|=|>|<)/);
+      if (!m) return left;
+      i += m[0].length;
+      const right = parseExpr();
+      const a = (typeof left === 'number' || typeof right === 'number') ? num(left) : String(left);
+      const b = (typeof left === 'number' || typeof right === 'number') ? num(right) : String(right);
+      switch (m[1]) {
+        case '=': return a === b ? 1 : 0;
+        case '<>': case '!=': return a !== b ? 1 : 0;
+        case '>': return a > b ? 1 : 0;
+        case '<': return a < b ? 1 : 0;
+        case '>=': return a >= b ? 1 : 0;
+        case '<=': return a <= b ? 1 : 0;
+        default: return 0;
+      }
+    }
+    function parseExpr() {
+      let v = parseTerm();
+      for (;;) {
+        skip();
+        if (peek() === '+') { i++; v = num(v) + num(parseTerm()); }
+        else if (peek() === '-') { i++; v = num(v) - num(parseTerm()); }
+        else return v;
+      }
+    }
+    function parseTerm() {
+      let v = parseFactor();
+      for (;;) {
+        skip();
+        if (peek() === '*') { i++; v = num(v) * num(parseFactor()); }
+        else if (peek() === '/') { i++; const d = num(parseFactor()); if (d === 0) throw new Error('div0'); v = num(v) / d; }
+        else if (peek() === '%') { i++; v = num(v) % num(parseFactor()); }
+        else return v;
+      }
+    }
+    function captureArgs() {
+      // IF用：引数を評価せず文字列のまま取り出す
+      const args = [];
+      let depth = 0;
+      let cur = '';
+      let inStr = false;
+      while (i < src.length) {
+        const ch = src[i];
+        if (inStr) {
+          cur += ch;
+          if (ch === '"') inStr = false;
+          i++;
+          continue;
+        }
+        if (ch === '"') { inStr = true; cur += ch; i++; continue; }
+        if (ch === '(') depth++;
+        if (ch === ')') {
+          if (depth === 0) { i++; args.push(cur); return args; }
+          depth--;
+        }
+        if ((ch === ',' || ch === ';') && depth === 0) { args.push(cur); cur = ''; i++; continue; }
+        cur += ch;
+        i++;
+      }
+      throw new Error('paren');
+    }
+    function parseFactor() {
+      skip();
+      if (peek() === '-') { i++; return -num(parseFactor()); }
+      if (peek() === '+') { i++; return num(parseFactor()); }
+      if (peek() === '(') {
+        i++;
+        const v = parseComparison();
+        skip();
+        if (peek() !== ')') throw new Error('paren');
+        i++;
+        return v;
+      }
+      if (peek() === '"') {
+        i++;
+        let out = '';
+        while (i < src.length) {
+          if (src[i] === '"') {
+            if (src[i + 1] === '"') { out += '"'; i += 2; continue; }
+            i++;
+            return out;
+          }
+          out += src[i];
+          i++;
+        }
+        throw new Error('string');
+      }
+      const rest = src.slice(i);
+      let m = rest.match(/^[0-9]*\.?[0-9]+/);
+      if (m) { i += m[0].length; return Number(m[0]); }
+      m = rest.match(/^([A-Za-z]+)\s*\(/);
+      if (m) {
+        const fn = m[1].toUpperCase();
+        i += m[0].length;
+        if (fn === 'IF') {
+          const rawArgs = captureArgs();
+          if (rawArgs.length < 2) throw new Error('if');
+          const cond = evalSheetFormula(rawArgs[0], seen);
+          const truthy = typeof cond === 'number' ? cond !== 0 : String(cond).toUpperCase() === 'TRUE';
+          const chosen = truthy ? rawArgs[1] : rawArgs[2];
+          return chosen === undefined ? 0 : evalSheetFormula(chosen, seen);
+        }
+        const args = [];
+        skip();
+        if (peek() !== ')') {
+          for (;;) {
+            args.push(parseArg());
+            skip();
+            if (peek() === ',' || peek() === ';') { i++; continue; }
+            break;
+          }
+        }
+        skip();
+        if (peek() !== ')') throw new Error('paren');
+        i++;
+        return applySheetFunction(fn, args);
+      }
+      m = rest.match(/^\$?[A-Za-z]+\$?[0-9]+/);
+      if (m) {
+        i += m[0].length;
+        const { r, c } = sheetRefToRC(m[0]);
+        return sheetValue(r, c, seen);
+      }
+      throw new Error('parse');
+    }
+    function parseArg() {
+      skip();
+      const rest = src.slice(i);
+      const m = rest.match(/^(\$?[A-Za-z]+\$?[0-9]+)\s*:\s*(\$?[A-Za-z]+\$?[0-9]+)/);
+      if (m) {
+        i += m[0].length;
+        const a = sheetRefToRC(m[1]);
+        const b = sheetRefToRC(m[2]);
+        const raws = [];
+        const nums = [];
+        for (let r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r++) {
+          for (let c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c++) {
+            const v = sheetValue(r, c, seen);
+            raws.push(v);
+            if (typeof v === 'number') nums.push(v);
+          }
+        }
+        return { nums, raws, single: undefined };
+      }
+      const v = parseComparison();
+      return { nums: typeof v === 'number' ? [v] : [], raws: [v], single: v };
+    }
+    function applySheetFunction(fn, args) {
+      const vals = args.flatMap((a) => a.nums);
+      switch (fn) {
+        case 'SUM': return vals.reduce((a, b) => a + b, 0);
+        case 'AVERAGE': case 'AVG':
+          if (!vals.length) throw new Error('empty');
+          return vals.reduce((a, b) => a + b, 0) / vals.length;
+        case 'COUNT': return vals.length;
+        case 'COUNTA': return args.flatMap((a) => a.raws).filter((v) => String(v).trim() !== '').length;
+        case 'MAX': return vals.length ? Math.max(...vals) : 0;
+        case 'MIN': return vals.length ? Math.min(...vals) : 0;
+        case 'ABS': return Math.abs(vals[0] ?? 0);
+        case 'ROUND': {
+          const d = vals[1] ?? 0;
+          const p = Math.pow(10, d);
+          return Math.round((vals[0] ?? 0) * p) / p;
+        }
+        case 'COUNTIF': {
+          if (args.length < 2) throw new Error('countif');
+          return args[0].raws.filter((v) => matchSheetCriteria(v, args[1].single)).length;
+        }
+        case 'SUMIF': case 'AVERAGEIF': {
+          if (args.length < 2) throw new Error('sumif');
+          const sumRaws = args[2] ? args[2].raws : args[0].raws;
+          let total = 0;
+          let count = 0;
+          args[0].raws.forEach((v, idx) => {
+            if (matchSheetCriteria(v, args[1].single)) {
+              total += num(sumRaws[idx]);
+              count++;
+            }
+          });
+          if (fn === 'AVERAGEIF') {
+            if (!count) throw new Error('empty');
+            return total / count;
+          }
+          return total;
+        }
+        default: throw new Error('fn');
+      }
+    }
+    const v = parseComparison();
+    skip();
+    if (i < src.length) throw new Error('trailing');
+    return v;
+  }
+  // 枠固定（選択セルの上・左を固定）
+  function sheetFilters() {
+    const tab = getActiveTab();
+    return (tab && tab.sheetFilters) || {};
+  }
+  function sheetFilterOn() {
+    const tab = getActiveTab();
+    return !!(tab && tab.sheetFilterOn);
+  }
+  function sheetFreeze() {
+    const tab = getActiveTab();
+    return (tab && tab.sheetFreeze) || { rows: 0, cols: 0 };
+  }
+  // フィルタで隠れる行か。枠固定した行と、見出し行（チェック時）は常時表示する
+  function sheetRowHidden(r) {
+    if (!sheet || !sheetFilterOn()) return false;
+    if (r < sheetFreeze().rows) return false;
+    if (r === 0 && sheetHeaderFixed && sheetHeaderFixed.checked) return false;
+    return Object.entries(sheetFilters()).some(([c, q]) =>
+      q && !String(sheetDisplayValue(r, Number(c))).toLowerCase().includes(String(q).toLowerCase()));
+  }
+  // 隠れた行に選択が残らないよう、最も近い表示行へ寄せる（下優先）
+  function nearestVisibleSheetRow(r) {
+    if (!sheet) return r;
+    r = Math.max(0, Math.min(sheet.rows.length - 1, r));
+    if (!sheetRowHidden(r)) return r;
+    for (let d = r + 1; d < sheet.rows.length; d++) if (!sheetRowHidden(d)) return d;
+    for (let u = r - 1; u >= 0; u--) if (!sheetRowHidden(u)) return u;
+    return r;
+  }
+  // 矢印キー等の移動。フィルタで隠れた行は飛ばす
+  function moveSheetCell(dr, dc) {
+    if (!sheet) return;
+    let r = sheet.selR + dr;
+    while (r >= 0 && r < sheet.rows.length && sheetRowHidden(r)) r += dr > 0 ? 1 : -1;
+    if (r < 0 || r >= sheet.rows.length) r = sheet.selR;
+    selectSheetCell(r, sheet.selC + dc);
+  }
+  // 行・列の挿入／削除に合わせてフィルタ列と枠固定をずらす
+  // delta=+1 は at の次へ挿入、-1 は at を削除（shiftSheetSizes と同じ約束）
+  function shiftSheetMeta(kind, at, delta) {
+    const tab = getActiveTab();
+    if (!tab) return;
+    if (kind === 'col' && tab.sheetFilters) {
+      const next = {};
+      Object.entries(tab.sheetFilters).forEach(([k, v]) => {
+        const i = Number(k);
+        if (delta < 0 && i === at) return;
+        next[i > at ? i + delta : i] = v;
+      });
+      tab.sheetFilters = next;
+    }
+    if (tab.sheetFreeze) {
+      const key = kind === 'col' ? 'cols' : 'rows';
+      if (delta > 0 && at + 1 < tab.sheetFreeze[key]) tab.sheetFreeze[key]++;
+      if (delta < 0 && at < tab.sheetFreeze[key]) tab.sheetFreeze[key] = Math.max(0, tab.sheetFreeze[key] - 1);
+    }
+  }
+
   function renderSheet() {
     if (!sheet) return;
+    // フィルタで選択行が隠れたら、表示行へ寄せてから描く
+    sheet.selR = nearestVisibleSheetRow(sheet.selR);
     const renderRows = Math.min(sheet.rows.length, SHEET_MAX_RENDER_ROWS);
     const renderCols = Math.min(sheet.cols, SHEET_MAX_RENDER_COLS);
     let html = '<colgroup><col style="width:42px" />';
     for (let c = 0; c < renderCols; c++) html += `<col data-col="${c}" style="width:${sheetColWidth(c)}px" />`;
+    const freeze = sheetFreeze();
+    const colLeft = [42];
+    for (let c = 0; c < renderCols; c++) colLeft.push(colLeft[c] + sheetColWidth(c));
+    const rowTop = [sheetFilterOn() ? 57 : 26];
+    for (let r = 0; r < renderRows; r++) rowTop.push(rowTop[r] + (sheetRowHeight(r) || SHEET_DEFAULT_ROW_H));
     html += '</colgroup><thead><tr><th class="sheet-corner"></th>';
     for (let c = 0; c < renderCols; c++) {
-      html += `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}">${colName(c)}</th>`;
+      const frozen = c < freeze.cols;
+      html += `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}${frozen ? ' sheet-frozen-head' : ''}"${frozen ? ` style="left:${colLeft[c]}px"` : ''}>${colName(c)}</th>`;
     }
-    html += '</tr></thead><tbody>';
+    html += '</tr>';
+    const filters = sheetFilters();
+    const filterOn = sheetFilterOn();
+    if (filterOn) {
+      html += '<tr class="sheet-filter-row"><th class="sheet-corner"></th>';
+      for (let c = 0; c < renderCols; c++) {
+        html += `<th><input class="sheet-filter-input" data-filter-col="${c}" value="${escapeHtml(filters[c] || '')}" placeholder="絞込" /></th>`;
+      }
+      html += '</tr>';
+    }
+    html += '</thead><tbody>';
     for (let r = 0; r < renderRows; r++) {
       const rh = sheetRowHeight(r);
-      html += `<tr${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}" data-row="${r}">${r + 1}</th>`;
+      const frozenRow = r < freeze.rows;
+      if (sheetRowHidden(r)) continue;
+      html += `<tr${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}${frozenRow ? ' sheet-frozen-head' : ''}" data-row="${r}"${frozenRow ? ` style="top:${rowTop[r]}px"` : ''}>${r + 1}</th>`;
       for (let c = 0; c < renderCols; c++) {
-        const v = sheet.rows[r][c] ?? '';
-        const num = v.trim() !== '' && Number.isFinite(Number(v.replace(/,/g, '')));
-        html += `<td data-r="${r}" data-c="${c}" class="${r === sheet.selR && c === sheet.selC ? 'sheet-selected' : ''}"><span class="sheet-cell${num ? ' sheet-num' : ''}">${escapeHtml(v)}</span></td>`;
+        const v = sheetDisplayValue(r, c);
+        const num = String(v).trim() !== '' && Number.isFinite(Number(String(v).replace(/,/g, '')));
+        const frozenCol = c < freeze.cols;
+        const cls = [
+          r === sheet.selR && c === sheet.selC ? 'sheet-selected' : '',
+          frozenCol ? 'sheet-frozen-col' : '',
+          frozenRow ? 'sheet-frozen-row' : '',
+          frozenCol && c === freeze.cols - 1 ? 'sheet-frozen-edge-r' : '',
+          frozenRow && r === freeze.rows - 1 ? 'sheet-frozen-edge-b' : ''
+        ].join(' ').trim();
+        const style = (frozenCol ? `left:${colLeft[c]}px;` : '') + (frozenRow ? `top:${rowTop[r]}px;` : '');
+        html += `<td data-r="${r}" data-c="${c}" class="${cls}"${style ? ` style="${style}"` : ''}><span class="sheet-cell${num ? ' sheet-num' : ''}">${escapeHtml(v)}</span></td>`;
       }
       html += '</tr>';
     }
@@ -1455,6 +2032,10 @@
     applySheetZoom();
     const capped = sheet.rows.length > renderRows || sheet.cols > renderCols;
     sheetInfo.textContent = `${sheet.rows.length}行×${sheet.cols}列${sheet.delim === '\t' ? ' TSV' : ' CSV'}${capped ? `（表示は${renderRows}行×${renderCols}列まで）` : ''}`;
+    const flb = document.getElementById('sheetFilterBtn');
+    if (flb) flb.classList.toggle('active', filterOn);
+    const fb = document.getElementById('sheetFreezeBtn');
+    if (fb) fb.classList.toggle('active', freeze.rows > 0 || freeze.cols > 0);
     updateSheetFormulaBar();
   }
   function updateSheetFormulaBar() {
@@ -1466,7 +2047,7 @@
   }
   function selectSheetCell(r, c, scroll = true) {
     if (!sheet) return;
-    sheet.selR = Math.max(0, Math.min(sheet.rows.length - 1, r));
+    sheet.selR = nearestVisibleSheetRow(r);
     sheet.selC = Math.max(0, Math.min(sheet.cols - 1, c));
     sheetTable.querySelectorAll('.sheet-selected').forEach((el) => el.classList.remove('sheet-selected'));
     sheetTable.querySelectorAll('.sheet-head-active').forEach((el) => el.classList.remove('sheet-head-active'));
@@ -1534,6 +2115,7 @@
     const finish = (commit, move, refocus) => {
       if (done) return;
       done = true;
+      const beforeR = sheet.selR;
       if (commit) setSheetCell(sheet.selR, sheet.selC, input.value);
       renderSheet();
       if (pendingSheetTap) {
@@ -1543,7 +2125,10 @@
         startSheetCellEdit();
         return;
       }
-      if (move) selectSheetCell(sheet.selR + move[0], sheet.selC + move[1]);
+      // 編集で自行がフィルタから外れて選択が寄った場合は、その行が移動先を兼ねる
+      if (move && sheet.selR !== beforeR && Math.sign(sheet.selR - beforeR) === Math.sign(move[0])) {
+        selectSheetCell(sheet.selR, sheet.selC + move[1]);
+      } else if (move) moveSheetCell(move[0], move[1]);
       else selectSheetCell(sheet.selR, sheet.selC, false);
       if (refocus) sheetScroll.focus();
     };
@@ -1592,6 +2177,32 @@
     const { selR, selC } = sheet;
     switch (action) {
       case 'textView': setTableView(false); break;
+      case 'filter': {
+        const tab = getActiveTab();
+        tab.sheetFilterOn = !tab.sheetFilterOn;
+        if (!tab.sheetFilterOn) tab.sheetFilters = {};
+        renderSheet();
+        scheduleSave();
+        break;
+      }
+      case 'freeze': {
+        const tab = getActiveTab();
+        const cur = sheetFreeze();
+        if (cur.rows > 0 || cur.cols > 0) {
+          tab.sheetFreeze = { rows: 0, cols: 0 };
+          showToast('枠固定を解除しました');
+        } else if (selR === 0 && selC === 0) {
+          showToast('固定したい行・列の下／右のセルを選んでから押してください');
+          break;
+        } else {
+          tab.sheetFreeze = { rows: selR, cols: selC };
+          showToast(`${selR}行・${selC}列を固定しました`);
+        }
+        renderSheet();
+        selectSheetCell(selR, selC, false);
+        scheduleSave();
+        break;
+      }
       case 'wrapToggle':
         sheetWrap = !sheetWrap;
         localStorage.setItem('jota_pwa_sheet_wrap', sheetWrap ? '1' : '0');
@@ -1608,23 +2219,23 @@
         renderSheet(); selectSheetCell(selR, selC, false); scheduleSave();
         break;
       case 'addRow':
-        shiftSheetSizes('row', selR, 1);
+        shiftSheetSizes('row', selR, 1); shiftSheetMeta('row', selR, 1);
         sheetStructuralChange(() => sheet.rows.splice(selR + 1, 0, Array(sheet.cols).fill('')));
         selectSheetCell(selR + 1, selC);
         break;
       case 'addCol':
-        shiftSheetSizes('col', selC, 1);
+        shiftSheetSizes('col', selC, 1); shiftSheetMeta('col', selC, 1);
         sheetStructuralChange(() => sheet.rows.forEach((r) => r.splice(selC + 1, 0, '')));
         selectSheetCell(selR, selC + 1);
         break;
       case 'delRow':
         if (sheet.rows.length <= 1) { showToast('最後の1行は削除できません'); break; }
-        shiftSheetSizes('row', selR, -1);
+        shiftSheetSizes('row', selR, -1); shiftSheetMeta('row', selR, -1);
         sheetStructuralChange(() => sheet.rows.splice(selR, 1));
         break;
       case 'delCol':
         if (sheet.cols <= 1) { showToast('最後の1列は削除できません'); break; }
-        shiftSheetSizes('col', selC, -1);
+        shiftSheetSizes('col', selC, -1); shiftSheetMeta('col', selC, -1);
         sheetStructuralChange(() => sheet.rows.forEach((r) => r.splice(selC, 1)));
         break;
       case 'sortAsc': case 'sortDesc': {
@@ -1633,7 +2244,7 @@
         sheetStructuralChange(() => {
           const body = sheet.rows.slice(head);
           body.sort((a, b) => {
-            const va = a[selC] ?? '', vb = b[selC] ?? '';
+            const va = sheetDisplayValue(sheet.rows.indexOf(a), selC), vb = sheetDisplayValue(sheet.rows.indexOf(b), selC);
             const na = Number(va.replace(/,/g, '')), nb = Number(vb.replace(/,/g, ''));
             const cmp = va.trim() !== '' && vb.trim() !== '' && Number.isFinite(na) && Number.isFinite(nb)
               ? na - nb
@@ -1730,10 +2341,10 @@
     const moves = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
     if (moves[e.key]) {
       e.preventDefault();
-      selectSheetCell(sheet.selR + moves[e.key][0], sheet.selC + moves[e.key][1]);
+      moveSheetCell(moves[e.key][0], moves[e.key][1]);
     } else if (e.key === 'Tab') {
       e.preventDefault();
-      selectSheetCell(sheet.selR, sheet.selC + (e.shiftKey ? -1 : 1));
+      moveSheetCell(0, e.shiftKey ? -1 : 1);
     } else if (e.key === 'Enter' || e.key === 'F2') {
       e.preventDefault();
       startSheetCellEdit();
@@ -1769,8 +2380,10 @@
     if (!sheet) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
+      const beforeR = sheet.selR;
       if (setSheetCell(sheet.selR, sheet.selC, sheetFormulaInput.value)) renderSheet();
-      selectSheetCell(sheet.selR + 1, sheet.selC);
+      if (sheet.selR === beforeR) moveSheetCell(1, 0);
+      else selectSheetCell(sheet.selR, sheet.selC);
       sheetScroll.focus();
     } else if (e.key === 'Escape') {
       updateSheetFormulaBar();
@@ -1818,6 +2431,7 @@
 
   // 縦書き（表示＞縦書き）
   let isVertical = localStorage.getItem('jota_pwa_vertical') === '1';
+  let showWhitespace = localStorage.getItem('jota_pwa_whitespace') === '1';
   function applyVertical() {
     document.body.classList.toggle('vertical-writing', isVertical);
     lineGutter.classList.toggle('hidden', !showLineNumbers || isVertical);
@@ -1830,6 +2444,18 @@
     isVertical = on;
     localStorage.setItem('jota_pwa_vertical', on ? '1' : '0');
     applyVertical();
+  }
+  // 縦書き(vertical-rl)では横スクロールが本軸で、Chrome系は scrollLeft が
+  // 右端=0 から左へ進むほど負になる。開始側からの距離(>=0)で扱う。
+  let lastVerticalOffset = 0;
+  function verticalOffset() { return -editor.scrollLeft; }
+  function setVerticalOffset(x) {
+    const max = Math.max(0, editor.scrollWidth - editor.clientWidth);
+    editor.scrollLeft = -Math.max(0, Math.min(max, x));
+    lastVerticalOffset = verticalOffset();
+  }
+  function editorLineHeightPx() {
+    return parseFloat(getComputedStyle(editor).lineHeight) || 23.25;
   }
   sheetFormulaInput.addEventListener('change', () => {
     if (!sheet) return;
@@ -1998,7 +2624,15 @@
     const approxY = lineIdx * lineHeight;
 
     suppressScrollSelection = true;
-    if (approxY < editor.scrollTop + lineHeight) {
+    if (isVertical) {
+      const approxX = lineIdx * lineHeight;
+      const off = verticalOffset();
+      if (approxX < off + lineHeight) {
+        setVerticalOffset(approxX - lineHeight);
+      } else if (approxX > off + editor.clientWidth - lineHeight * 2) {
+        setVerticalOffset(approxX - editor.clientWidth + lineHeight * 2.5);
+      }
+    } else if (approxY < editor.scrollTop + lineHeight) {
       editor.scrollTop = Math.max(0, approxY - lineHeight);
     } else if (approxY > editor.scrollTop + editor.clientHeight - lineHeight * 2) {
       const maxTop = Math.max(0, totalLines * lineHeight - editor.clientHeight + 40);
@@ -2054,8 +2688,12 @@
 
   function handleScrollSelectionSync() {
     const currentTop = editor.scrollTop;
-    const deltaY = currentTop - lastScrollTop;
+    // 縦書きでは横スクロール量(開始側からの距離)の変化を行方向の変化として扱う
+    const deltaY = isVertical
+      ? verticalOffset() - lastVerticalOffset
+      : currentTop - lastScrollTop;
     lastScrollTop = currentTop;
+    lastVerticalOffset = verticalOffset();
 
     if (suppressScrollSelection || Date.now() < viewportTransitionUntil || !isSelectLocked || selectAnchor === null) {
       scrollDeltaAcc = 0;
@@ -2094,6 +2732,7 @@
       editor.setSelectionRange(0, 0);
     }
     editor.scrollTop = 0;
+    if (isVertical) setVerticalOffset(0);
     lastScrollTop = 0;
     scrollDeltaAcc = 0;
     syncHighlightScroll();
@@ -2112,6 +2751,7 @@
       editor.setSelectionRange(len, len);
     }
     editor.scrollTop = editor.scrollHeight;
+    if (isVertical) setVerticalOffset(editor.scrollWidth);
     lastScrollTop = editor.scrollTop;
     scrollDeltaAcc = 0;
     syncHighlightScroll();
@@ -2830,7 +3470,7 @@
     if (!q) return null;
     try {
       const pattern = searchUseRegex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const flags = searchCaseSensitive ? 'g' : 'gi';
+      const flags = searchCaseSensitive ? 'gm' : 'gim';
       return new RegExp(pattern, flags);
     } catch (e) {
       return null;
@@ -2904,7 +3544,11 @@
     const ratio = (lineNum - 1) / totalLines;
     const targetTop = Math.max(0, ratio * editor.scrollHeight - editor.clientHeight * 0.4);
     suppressScrollSelection = true;
-    editor.scrollTop = targetTop;
+    if (isVertical) {
+      setVerticalOffset(ratio * editor.scrollWidth - editor.clientWidth * 0.4);
+    } else {
+      editor.scrollTop = targetTop;
+    }
     lastScrollTop = editor.scrollTop;
     syncHighlightScroll();
     updateFastScrollbar();
@@ -4128,6 +4772,9 @@
     document.getElementById('menuSelectLock').classList.toggle('checked', isSelectLocked);
     document.getElementById('menuTableView').classList.toggle('checked', !!(tab && tab.viewMode === 'table'));
     document.getElementById('menuVertical').classList.toggle('checked', isVertical);
+    document.getElementById('menuWhitespace').classList.toggle('checked', showWhitespace);
+    document.getElementById('menuPinLine').classList.toggle('checked', !!(tab && tab.pinnedLine));
+    document.getElementById('menuManuscript').classList.toggle('checked', isManuscript);
   }
   menuBar.querySelectorAll('.menu').forEach((menu) => {
     const title = menu.querySelector('.menu-title');
@@ -4205,6 +4852,13 @@
       case 'wrap': toggleWordWrap(); break;
       case 'tableView': setTableView(!(tab && tab.viewMode === 'table')); break;
       case 'vertical': setVertical(!isVertical); break;
+      case 'whitespace':
+        showWhitespace = !showWhitespace;
+        localStorage.setItem('jota_pwa_whitespace', showWhitespace ? '1' : '0');
+        renderHighlight();
+        break;
+      case 'pinLine': togglePinCurrentLine(); break;
+      case 'manuscript': setManuscript(!isManuscript); break;
       case 'theme': toggleTheme(); break;
       case 'about':
         if (aboutVersion) aboutVersion.textContent = APP_VERSION;

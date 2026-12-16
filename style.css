@@ -812,13 +812,14 @@ html, body {
   display: grid;
   height: 100dvh;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto auto auto auto minmax(0, 1fr) auto;
   grid-template-areas:
     "toolbar"
     "menu"
     "tab"
     "cursor"
     "search"
+    "pin"
     "editor"
     "status";
   padding-left: env(safe-area-inset-left);
@@ -1437,3 +1438,68 @@ body.vertical-writing .editor-textarea {
   overflow-y: hidden;
 }
 body.vertical-writing .fast-scroll-track { display: none; }
+
+/* 枠固定セル */
+.sheet-table td.sheet-frozen-col { position: sticky; z-index: 2; background: var(--bg-secondary); }
+.sheet-table td.sheet-frozen-row { position: sticky; z-index: 2; background: var(--bg-secondary); }
+.sheet-table td.sheet-frozen-col.sheet-frozen-row { z-index: 3; }
+.sheet-table th.sheet-frozen-head { position: sticky; z-index: 4; }
+.sheet-table td.sheet-frozen-edge-r { border-right: 2px solid var(--accent); }
+.sheet-table td.sheet-frozen-edge-b { border-bottom: 2px solid var(--accent); }
+
+/* 指定行固定バー */
+.pinned-line-bar {
+  grid-area: pin;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 24px 4px 24px;
+  background: var(--bg-tertiary, var(--bg-secondary));
+  border-bottom: 2px solid var(--accent);
+  font-family: "SFMono-Regular", Consolas, Menlo, monospace;
+  font-size: 13px; cursor: pointer; min-height: 28px;
+}
+.pinned-line-bar.hidden { display: none; }
+body.table-mode .pinned-line-bar { display: none; }
+.pinned-line-num { color: var(--accent); flex: none; }
+.pinned-line-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pinned-line-close { flex: none; background: none; border: none; color: var(--text-secondary); font-size: 14px; padding: 2px 6px; cursor: pointer; }
+.hl-ws { color: var(--text-secondary); opacity: 0.55; }
+
+/* 原稿用紙モード */
+.manuscript-wrap { display: none; }
+body.manuscript-mode .manuscript-wrap {
+  display: flex; flex-direction: column;
+  position: absolute; inset: 0; z-index: 6;
+  background: var(--bg-primary);
+}
+body.manuscript-mode .editor-wrapper { position: relative; }
+body.manuscript-mode .line-gutter, body.manuscript-mode .fast-scroll-track { display: none; }
+.manuscript-bar {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 6px 24px; font-size: 13px; color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+}
+.manuscript-view { flex: 1; overflow: auto; padding: 12px; direction: rtl; }
+.ms-page {
+  display: inline-flex; flex-direction: row-reverse; direction: ltr;
+  border: 2px solid #b3543f; background: #fffdf5; color: #222;
+  margin: 0 12px 16px 0; position: relative; padding-bottom: 20px;
+  vertical-align: top;
+}
+.ms-col { display: flex; flex-direction: column; }
+.ms-cell {
+  width: 26px; height: 26px; flex: none;
+  border-right: 1px solid #d8a08e; border-bottom: 1px solid #e5c4b8;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 17px; line-height: 1; writing-mode: vertical-rl;
+  font-family: "Hiragino Mincho ProN", "Yu Mincho", serif;
+  cursor: pointer; overflow: hidden;
+}
+.ms-cell.ms-mark { color: #b3543f; font-size: 12px; }
+.ms-cell.ms-caret { background: rgba(179,84,63,0.22); outline: 2px solid #b3543f; outline-offset: -2px; }
+.ms-page-num {
+  position: absolute; bottom: 2px; left: 0; right: 0; text-align: center;
+  font-size: 11px; color: #8a5a4a; direction: ltr;
+}
+/* 表フィルタ行 */
+.sheet-filter-row th { position: sticky; top: 26px; z-index: 3; background: var(--bg-secondary); padding: 2px; }
+.sheet-filter-input { width: 100%; min-width: 0; font-size: 13px; padding: 3px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-primary); color: var(--text-primary); }
