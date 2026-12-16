@@ -1,7 +1,22 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-16t';
+  const APP_VERSION = '2026-12-17a';
+
+  // メニューバー／ツールバーを常時上部に固定する土台：
+  // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
+  function syncAppHeight() {
+    const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    if (h) document.documentElement.style.setProperty('--app-height', h + 'px');
+    if (window.scrollY) window.scrollTo(0, 0);
+  }
+  syncAppHeight();
+  window.addEventListener('resize', syncAppHeight);
+  window.addEventListener('orientationchange', syncAppHeight);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncAppHeight);
+    window.visualViewport.addEventListener('scroll', syncAppHeight);
+  }
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -1637,13 +1652,18 @@
     });
     if (kind === 'col') tab.sheetColWidths = next; else tab.sheetRowHeights = next;
   }
-  // 関数計算（=SUM(A1:A3) 等）。表示は計算結果、編集・保存は式のまま。
+  // 関数計算（=SUM(A1:A3) 等）。Excel同様 +SUM(...) も関数として判定する。
+  // 表示は計算結果、編集・保存は式のまま（+始まりは確定時に = へ正規化）。
+  function isSheetFormulaText(raw) {
+    return typeof raw === 'string' &&
+      (raw.startsWith('=') || /^\+(?=[A-Za-z($0-9])/.test(raw));
+  }
   function sheetCellRaw(r, c) {
     return (sheet && sheet.rows[r] && sheet.rows[r][c]) ?? '';
   }
   function sheetDisplayValue(r, c, seen) {
     const raw = sheetCellRaw(r, c);
-    if (typeof raw !== 'string' || !raw.startsWith('=')) return raw;
+    if (!isSheetFormulaText(raw)) return raw;
     try {
       const v = evalSheetFormula(raw.slice(1), seen || new Set([r + ',' + c]));
       return formatSheetNumber(v);
@@ -1664,7 +1684,7 @@
   }
   function sheetNumericValue(r, c, seen) {
     const raw = sheetCellRaw(r, c);
-    if (typeof raw === 'string' && raw.startsWith('=')) {
+    if (isSheetFormulaText(raw)) {
       const key = r + ',' + c;
       if (seen.has(key)) throw new Error('circular');
       seen.add(key);
@@ -1677,7 +1697,7 @@
   }
   function sheetValue(r, c, seen) {
     const raw = sheetCellRaw(r, c);
-    if (typeof raw === 'string' && raw.startsWith('=')) {
+    if (isSheetFormulaText(raw)) {
       const key = r + ',' + c;
       if (seen.has(key)) throw new Error('circular');
       seen.add(key);
@@ -2323,6 +2343,9 @@
     scheduleSave();
   }
   function setSheetCell(r, c, value) {
+    if (typeof value === 'string' && /^\+(?=[A-Za-z($])/.test(value)) {
+      value = '=' + value.slice(1); // Excel同様 +SUM(...) は =SUM(...) として確定
+    }
     if (!sheet || sheet.rows[r][c] === value) return false;
     pushUndoSnapshot(true);
     sheet.rows[r][c] = value;
@@ -2522,8 +2545,13 @@
       }
     }
   }
-  // 関数入力中のセル参照ピック：= の後でセルをタップ／ドラッグすると参照（範囲）が入る
+  // 関数入力中のセル参照ピック（最優先）：
+  // 関数を編集中は、セルへのタップ／ドラッグをセル編集や画面スクロールより優先して
+  // 参照（範囲）指定に使う。タップしたセルが起点（太枠）になり、ドラッグで範囲が伸び、
+  // 範囲右下のフィルハンドルを後からドラッグして伸縮もできる。
   let formulaPick = null;
+  let formulaPickApplying = false;
+  let formulaPickScrollTimer = null;
   function formulaEditingInput() {
     const active = document.activeElement;
     if (!active) return null;
@@ -2531,69 +2559,203 @@
     if (active === sheetFormulaInput) return active;
     return null;
   }
+  function isFormulaEditValue(value) {
+    return typeof value === 'string' &&
+      (value.startsWith('=') || value === '+' || /^\+(?=[A-Za-z($0-9])/.test(value));
+  }
+  function updateFormulaPickMode() {
+    const input = formulaEditingInput();
+    document.body.classList.toggle('sheet-formula-picking',
+      !!(input && isFormulaEditValue(input.value)));
+  }
+  function clearFormulaPickVisuals() {
+    sheetTable.querySelectorAll('.sheet-picked, .sheet-pick-origin')
+      .forEach((el) => el.classList.remove('sheet-picked', 'sheet-pick-origin'));
+    sheetTable.querySelectorAll('.sheet-pick-handle').forEach((el) => el.remove());
+  }
+  function endFormulaPick() {
+    formulaPick = null;
+    if (formulaPickScrollTimer) {
+      clearInterval(formulaPickScrollTimer);
+      formulaPickScrollTimer = null;
+    }
+    clearFormulaPickVisuals();
+    updateFormulaPickMode();
+  }
+  // 参照を入れる位置。関数編集中は常に何かしら返す（タップがセル編集に吸われない）。
   function formulaPickContext(input) {
     const value = input.value;
-    if (!value.startsWith('=')) return null;
+    if (!isFormulaEditValue(value)) return null;
     const caret = input.selectionStart ?? value.length;
     const before = value.slice(0, caret);
+    // カーソルが参照トークンの途中／直後なら、その参照を置き換える
+    const tokenRe = /\$?[A-Za-z]+\$?[0-9]+(?::\$?[A-Za-z]+\$?[0-9]+)?/g;
+    let m;
+    while ((m = tokenRe.exec(value)) !== null) {
+      const tokenStart = m.index;
+      const tokenEnd = m.index + m[0].length;
+      // 関数名の一部（SUM の M 等）は参照ではない：直後に ( が続くものは除く
+      if (value[tokenEnd] === '(') continue;
+      if (caret > tokenStart && caret <= tokenEnd) {
+        return { start: tokenStart, end: tokenEnd, prefix: '' };
+      }
+    }
     // 直前が演算子・開き括弧・カンマ等なら新規参照を挿入
-    if (/[=+\-*\/%<>,;:(\s]$/.test(before)) return { start: caret, end: caret };
-    // 直前がセル参照なら、その参照を置き換える
-    const m = before.match(/\$?[A-Za-z]+\$?[0-9]+(?::\$?[A-Za-z]+\$?[0-9]+)?$/);
-    if (m) return { start: caret - m[0].length, end: caret };
-    return null;
+    if (/[=+\-*\/%<>,;:(\s]$/.test(before) || caret === 0) {
+      return { start: caret, end: caret, prefix: '' };
+    }
+    // 直前が ) や数値等なら + を補って挿入（例: =SUM(B2) でタップ → =SUM(B2)+C3）
+    return { start: caret, end: caret, prefix: '+' };
   }
   function applyFormulaPick(r, c) {
     if (!formulaPick) return;
     const { input, anchorR, anchorC } = formulaPick;
+    formulaPick.endR = r;
+    formulaPick.endC = c;
     const ref = (r === anchorR && c === anchorC)
       ? colName(anchorC) + (anchorR + 1)
       : colName(Math.min(anchorC, c)) + (Math.min(anchorR, r) + 1) + ':' +
         colName(Math.max(anchorC, c)) + (Math.max(anchorR, r) + 1);
     const value = input.value;
+    formulaPickApplying = true;
     input.value = value.slice(0, formulaPick.start) + ref + value.slice(formulaPick.end);
     formulaPick.end = formulaPick.start + ref.length;
     input.setSelectionRange(formulaPick.end, formulaPick.end);
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    sheetTable.querySelectorAll('.sheet-picked').forEach((el) => el.classList.remove('sheet-picked'));
+    formulaPickApplying = false;
+    clearFormulaPickVisuals();
     for (let rr = Math.min(anchorR, r); rr <= Math.max(anchorR, r); rr++) {
       for (let cc = Math.min(anchorC, c); cc <= Math.max(anchorC, c); cc++) {
         const td = sheetTable.querySelector(`td[data-r="${rr}"][data-c="${cc}"]`);
         if (td) td.classList.add('sheet-picked');
       }
     }
+    const origin = sheetTable.querySelector(`td[data-r="${anchorR}"][data-c="${anchorC}"]`);
+    if (origin) origin.classList.add('sheet-pick-origin');
+    // フィルハンドル：範囲右下。後からドラッグして範囲を伸縮できる
+    const corner = sheetTable.querySelector(
+      `td[data-r="${Math.max(anchorR, r)}"][data-c="${Math.max(anchorC, c)}"]`);
+    if (corner) {
+      const handle = document.createElement('span');
+      handle.className = 'sheet-pick-handle';
+      handle.title = 'ドラッグで参照範囲を変更';
+      corner.appendChild(handle);
+    }
+  }
+  function formulaPickFromPoint(x, y) {
+    const el = document.elementFromPoint(x, y);
+    const td = el && el.closest ? el.closest('td[data-r]') : null;
+    if (td) applyFormulaPick(Number(td.dataset.r), Number(td.dataset.c));
+  }
+  // ドラッグ中、表の端に寄せたら自動スクロールして範囲を伸ばせるようにする
+  function updateFormulaPickAutoScroll() {
+    if (formulaPickScrollTimer) {
+      clearInterval(formulaPickScrollTimer);
+      formulaPickScrollTimer = null;
+    }
+    if (!formulaPick || !formulaPick.dragging) return;
+    const rect = sheetScroll.getBoundingClientRect();
+    const edge = 36;
+    const dx = formulaPick.lastX < rect.left + edge ? -14
+      : formulaPick.lastX > rect.right - edge ? 14 : 0;
+    const dy = formulaPick.lastY < rect.top + edge ? -14
+      : formulaPick.lastY > rect.bottom - edge ? 14 : 0;
+    if (!dx && !dy) return;
+    formulaPickScrollTimer = setInterval(() => {
+      if (!formulaPick || !formulaPick.dragging) {
+        clearInterval(formulaPickScrollTimer);
+        formulaPickScrollTimer = null;
+        return;
+      }
+      sheetScroll.scrollLeft += dx;
+      sheetScroll.scrollTop += dy;
+      formulaPickFromPoint(formulaPick.lastX, formulaPick.lastY);
+    }, 50);
   }
   tableView.addEventListener('pointerdown', (e) => {
     if (!sheet) return;
     if (e.target.closest('.sheet-filter-btn')) return;
+    const input = formulaEditingInput();
+    if (!input || !isFormulaEditValue(input.value)) return;
+    // フィルハンドル：既存の参照範囲をそのまま伸縮する
+    if (e.target.closest('.sheet-pick-handle') && formulaPick && formulaPick.input === input) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      formulaPick.dragging = true;
+      formulaPick.lastX = e.clientX;
+      formulaPick.lastY = e.clientY;
+      input.focus();
+      input.setSelectionRange(formulaPick.end, formulaPick.end);
+      return;
+    }
     const td = e.target.closest('td[data-r]');
     if (!td) return;
-    const input = formulaEditingInput();
-    if (!input) return;
     const r = Number(td.dataset.r);
     const c = Number(td.dataset.c);
     if (input.classList.contains('sheet-cell-input') && r === sheet.selR && c === sheet.selC) return;
     const ctx = formulaPickContext(input);
     if (!ctx) return;
+    // セル編集・範囲選択・スクロールより最優先で参照指定に使う
     e.preventDefault();
-    e.stopPropagation();
-    formulaPick = { input, start: ctx.start, end: ctx.end, anchorR: r, anchorC: c, dragging: true };
+    e.stopImmediatePropagation();
+    let start = ctx.start;
+    if (ctx.prefix) {
+      formulaPickApplying = true;
+      input.value = input.value.slice(0, ctx.start) + ctx.prefix + input.value.slice(ctx.end);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      formulaPickApplying = false;
+      start = ctx.start + ctx.prefix.length;
+    }
+    formulaPick = {
+      input, start, end: start, anchorR: r, anchorC: c,
+      endR: r, endC: c, dragging: true, lastX: e.clientX, lastY: e.clientY
+    };
     applyFormulaPick(r, c);
+    updateFormulaPickMode();
     input.focus();
     input.setSelectionRange(formulaPick.end, formulaPick.end);
   }, true);
   window.addEventListener('pointermove', (e) => {
     if (!formulaPick || !formulaPick.dragging) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
-    const td = el && el.closest ? el.closest('td[data-r]') : null;
-    if (td) applyFormulaPick(Number(td.dataset.r), Number(td.dataset.c));
-  });
-  window.addEventListener('pointerup', () => {
-    if (!formulaPick) return;
+    e.preventDefault();
+    formulaPick.lastX = e.clientX;
+    formulaPick.lastY = e.clientY;
+    formulaPickFromPoint(e.clientX, e.clientY);
+    updateFormulaPickAutoScroll();
+  }, { passive: false });
+  const finishFormulaPickDrag = () => {
+    if (!formulaPick || !formulaPick.dragging) return;
     formulaPick.dragging = false;
+    if (formulaPickScrollTimer) {
+      clearInterval(formulaPickScrollTimer);
+      formulaPickScrollTimer = null;
+    }
+    // ハンドルと起点表示は残し、後から伸縮できるようにする
     const input = formulaPick.input;
-    input.focus();
-    input.setSelectionRange(formulaPick.end, formulaPick.end);
+    if (document.activeElement === input) {
+      input.setSelectionRange(formulaPick.end, formulaPick.end);
+    }
+  };
+  window.addEventListener('pointerup', finishFormulaPickDrag);
+  window.addEventListener('pointercancel', finishFormulaPickDrag);
+  // 関数編集中かどうかで表スクロールの可否を切り替える／手入力したらピック表示を消す
+  tableView.addEventListener('focusin', updateFormulaPickMode);
+  tableView.addEventListener('focusout', () => {
+    setTimeout(() => {
+      updateFormulaPickMode();
+      const input = formulaEditingInput();
+      if (formulaPick && (!input || input !== formulaPick.input ||
+          !isFormulaEditValue(input.value))) {
+        endFormulaPick();
+      }
+    }, 0);
+  });
+  tableView.addEventListener('input', (e) => {
+    updateFormulaPickMode();
+    if (formulaPickApplying) return;
+    const input = formulaEditingInput();
+    if (formulaPick && e.target === formulaPick.input) endFormulaPick();
+    if (input && !isFormulaEditValue(input.value) && formulaPick) endFormulaPick();
   });
 
   // セル範囲選択（ドラッグ／見出しタップ）と、その範囲へのフィルタ設定
@@ -2624,7 +2786,8 @@
     if (e.target.closest('.sheet-filter-btn')) { e.preventDefault(); return; }
     const td = e.target.closest('td[data-r]');
     if (!td) return;
-    if (formulaEditingInput() && formulaPickContext(formulaEditingInput())) return;
+    const feInput = formulaEditingInput();
+    if (feInput && isFormulaEditValue(feInput.value)) return;
     if (!sheetRangeMode && e.pointerType !== 'mouse') return;
     if (td.querySelector('.sheet-cell-input')) return;
     sheetRangeAxisHint = null;
@@ -3022,8 +3185,7 @@
     if (btn) { handleSheetAction(btn.dataset.sheetAction); return; }
     const td = e.target.closest('td[data-r]');
     if (td) {
-      if (formulaPick && formulaPick.input && document.activeElement === formulaPick.input &&
-          formulaPickContext(formulaPick.input)) return; // 参照ピック直後のクリック
+      if (formulaPick && document.activeElement === formulaPick.input) return; // 参照ピック直後のクリック
       if (td.querySelector('.sheet-cell-input')) return; // 編集中セルのカーソル移動
       // シングルタップでそのまま編集に入る
       clearSheetRange();
@@ -5420,18 +5582,9 @@
     if (el) jumpToLine(parseInt(el.dataset.line, 10));
   });
 
-  // ツールバー表示（既定は非表示。メニューバーで足りるため）
-  let isToolbarVisible = localStorage.getItem('jota_pwa_toolbar') !== '0';
-  function applyToolbarVisibility() {
-    document.getElementById('app').classList.toggle('toolbar-hidden', !isToolbarVisible);
-  }
-  function setToolbarVisible(visible) {
-    isToolbarVisible = visible;
-    localStorage.setItem('jota_pwa_toolbar', visible ? '1' : '0');
-    applyToolbarVisibility();
-    updateFastScrollbar();
-  }
-  applyToolbarVisibility();
+  // ツールバー／メニューバーは固定で常時表示する（旧・非表示設定は無視）
+  const isToolbarVisible = true;
+  document.getElementById('app').classList.remove('toolbar-hidden');
 
   // OS標準コンテキストメニューの抑制（入力欄以外）。
   // タブ／エディタの自前メニューは各ハンドラ側で表示する
@@ -5476,7 +5629,6 @@
     document.getElementById('menuRedo').disabled = !tab || tab.redoStack.length === 0;
     document.getElementById('menuOverwrite').disabled = !tab || !fileHandles.has(tab.id);
     document.getElementById('menuWrap').classList.toggle('checked', isWordWrap);
-    document.getElementById('menuToolbar').classList.toggle('checked', isToolbarVisible);
     document.getElementById('menuSearch').classList.toggle('checked', !searchPanel.classList.contains('hidden'));
     document.getElementById('menuLineNumbers').classList.toggle('checked', showLineNumbers);
     document.getElementById('menuSelectLock').classList.toggle('checked', isSelectLocked);
@@ -5557,7 +5709,6 @@
       case 'transformHiragana': applyTextTransform('hiragana'); break;
       case 'transformHalf': applyTextTransform('halfwidth'); break;
       case 'transformFull': applyTextTransform('fullwidth'); break;
-      case 'toolbar': setToolbarVisible(!isToolbarVisible); break;
       case 'lineNumbers': setLineNumbersVisible(!showLineNumbers); break;
       case 'wrap': toggleWordWrap(); break;
       case 'tableView': setTableView(!(tab && tab.viewMode === 'table')); break;
