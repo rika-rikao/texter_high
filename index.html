@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>CliPage</title>
-  <link rel="manifest" href="./manifest.json?v=20261217b" />
+  <link rel="manifest" href="./manifest.json?v=20261217c" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261217b" />
+  <link rel="stylesheet" href="./style.css?v=20261217c" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -57,6 +57,7 @@
           <button type="button" class="menu-item" data-menu-action="overwrite" id="menuOverwrite">上書き保存<span class="menu-key">Ctrl+S</span></button>
           <button type="button" class="menu-item" data-menu-action="saveAs">名前を付けて保存…</button>
           <button type="button" class="menu-item" data-menu-action="saveZip">ZIPでまとめて保存…</button>
+          <button type="button" class="menu-item" data-menu-action="saveXlsx">xlsxで出力…</button>
           <div class="menu-sep"></div>
           <button type="button" class="menu-item" data-menu-action="rename">タブ名を変更…</button>
           <button type="button" class="menu-item" data-menu-action="closeTab">このタブを閉じる</button>
@@ -109,10 +110,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-17b）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-17c）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-17b</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-17c</span>
     </nav>
 
     <!-- タブバー -->
@@ -156,6 +157,8 @@
       <div class="sheet-formula-bar">
         <span id="sheetCellRef" class="sheet-cell-ref">A1</span>
         <textarea id="sheetFormulaInput" rows="1" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="セルの値"></textarea>
+        <button type="button" class="sheet-btn sheet-formula-ok hidden" id="sheetFormulaOk" data-sheet-action="formulaCommit" title="関数を確定">✓</button>
+        <button type="button" class="sheet-btn sheet-formula-cancel hidden" id="sheetFormulaCancel" data-sheet-action="formulaCancel" title="関数入力を取消">✕</button>
         <button type="button" id="sheetNewlineBtn" class="sheet-btn sheet-newline-btn" title="セル内に改行を入れる">↵改行</button>
         <button type="button" class="sheet-btn sheet-text-btn" data-sheet-action="textView">テキスト表示</button>
       </div>
@@ -176,6 +179,7 @@
         <button type="button" class="sheet-btn" id="sheetSegFilterBtn" data-sheet-action="segFilter" title="選択範囲を見出しにして▼／▶を付ける（同じ範囲でもう一度押すと解除）">フィルター</button>
         <button type="button" class="sheet-btn" id="sheetFilterBtn" data-sheet-action="filter" title="列ごとの部分一致絞り込み行">部分一致</button>
         <button type="button" class="sheet-btn" id="sheetFreezeBtn" data-sheet-action="freeze" title="選択セルの上と左を固定／解除">枠固定</button>
+        <button type="button" class="sheet-btn" data-sheet-action="xlsx" title="表をxlsxファイルとして出力">xlsx出力</button>
         <span id="sheetInfo" class="sheet-info"></span>
       </div>
       <div id="sheetScroll" class="sheet-scroll" tabindex="0">
@@ -448,7 +452,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-17b</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-17c</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -458,6 +462,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261217b"></script>
+  <script src="./app.js?v=20261217c"></script>
 </body>
 </html>

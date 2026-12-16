@@ -1581,3 +1581,11 @@ body.sheet-formula-picking .sheet-table td { cursor: crosshair; }
   cursor: crosshair; touch-action: none;
   -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
 }
+
+.sheet-formula-ok, .sheet-formula-cancel { flex: 0 0 auto; width: 34px; padding: 6px 0; font-weight: 700; }
+.sheet-formula-ok { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.sheet-formula-cancel { color: var(--danger); }
+.sheet-formula-ok.hidden, .sheet-formula-cancel.hidden { display: none; }
+#sheetFormulaInput { white-space: nowrap; overflow-x: auto; overflow-y: hidden; }
+body.sheet-formula-picking #sheetNewlineBtn,
+body.sheet-formula-picking .sheet-text-btn { display: none; }

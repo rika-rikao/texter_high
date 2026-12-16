@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17b';
+  const APP_VERSION = '2026-12-17c';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -1294,6 +1294,7 @@
   }
 
   function switchTab(id) {
+    if (sheetFormulaEdit && activeTabId !== id) commitFormulaEdit(false);
     const prev = tabs.find((t) => t.id === activeTabId);
     if (prev && prev.id !== id) {
       prev.content = editor.value;
@@ -1608,6 +1609,7 @@
   function setTableView(on) {
     const tab = getActiveTab();
     if (!tab) return;
+    if (!on && sheetFormulaEdit) commitFormulaEdit(false);
     tab.viewMode = on ? 'table' : 'text';
     syncSheetView();
     scheduleSave();
@@ -2359,9 +2361,26 @@
   }
   applySheetWrap();
   let pendingSheetTap = null; // 編集中に別セルをタップした場合の移動先
+  // 関数入力中かどうかはフォーカスではなくこの状態で判定する。
+  // 実機ではセル内→数式バーへのプログラム的フォーカス移行が効かず、
+  // activeElement 判定だとセルタップがセル入力に吸われてしまうため。
+  let sheetFormulaEdit = null; // { r, c } 関数を編集中のセル
+  let suppressSheetFormulaChange = false;
+  function updateFormulaEditButtons() {
+    const ok = document.getElementById('sheetFormulaOk');
+    const cancel = document.getElementById('sheetFormulaCancel');
+    if (ok) ok.classList.toggle('hidden', !sheetFormulaEdit);
+    if (cancel) cancel.classList.toggle('hidden', !sheetFormulaEdit);
+  }
+  function setSheetFormulaEdit(on) {
+    sheetFormulaEdit = on && sheet ? { r: sheet.selR, c: sheet.selC } : null;
+    updateFormulaEditButtons();
+    updateFormulaPickMode();
+  }
   // 関数入力はセル内では受け付けず、数式バーでのみ入力する。
   // セル側は選択・参照範囲指定専用にするための移行先。
   function focusFormulaBarForEdit(value, caret) {
+    setSheetFormulaEdit(true);
     sheetFormulaInput.value = value;
     sheetFormulaInput.focus({ preventScroll: true });
     const pos = caret === undefined || caret === null ? value.length : caret;
@@ -2476,6 +2495,9 @@
     if (!sheet) return;
     const { selR, selC } = sheet;
     switch (action) {
+      case 'formulaCommit': commitFormulaEdit(true); break;
+      case 'formulaCancel': cancelFormulaEdit(); break;
+      case 'xlsx': exportSheetXlsx(); break;
       case 'textView': setTableView(false); break;
       case 'rangeMode': {
         sheetRangeMode = !sheetRangeMode;
@@ -2583,9 +2605,10 @@
   let formulaPickScrollTimer = null;
   function formulaEditingInput() {
     const active = document.activeElement;
-    if (!active) return null;
-    if (active.classList && active.classList.contains('sheet-cell-input')) return active;
+    if (active && active.classList && active.classList.contains('sheet-cell-input')) return active;
     if (active === sheetFormulaInput) return active;
+    // フォーカスが外れていても関数入力中なら数式バーが入力先
+    if (sheetFormulaEdit) return sheetFormulaInput;
     return null;
   }
   function isFormulaEditValue(value) {
@@ -2595,7 +2618,7 @@
   function updateFormulaPickMode() {
     const input = formulaEditingInput();
     document.body.classList.toggle('sheet-formula-picking',
-      !!(input && isFormulaEditValue(input.value)));
+      !!sheetFormulaEdit || !!(input && isFormulaEditValue(input.value)));
   }
   function clearFormulaPickVisuals() {
     sheetTable.querySelectorAll('.sheet-picked, .sheet-pick-origin')
@@ -2780,6 +2803,13 @@
     }, 0);
   });
   tableView.addEventListener('input', (e) => {
+    if (e.target === sheetFormulaInput && !formulaPickApplying) {
+      if (isFormulaEditValue(sheetFormulaInput.value)) {
+        if (!sheetFormulaEdit) setSheetFormulaEdit(true);
+      } else if (sheetFormulaEdit) {
+        setSheetFormulaEdit(false);
+      }
+    }
     updateFormulaPickMode();
     if (formulaPickApplying) return;
     const input = formulaEditingInput();
@@ -3206,7 +3236,10 @@
   });
   tableView.addEventListener('click', (e) => {
     const tapEl = sheetTapTarget(e);
-    if (tapEl && tapEl === sheetTapHandled.el && Date.now() - sheetTapHandled.at < 700) return;
+    // pointerupで確定済みのタップのclickは捨てる。確定でレイアウトが変わると
+    // clickが別のボタンの上に落ちることがある（✓→テキスト表示など）ため、
+    // 対象が違っても直後のclickは通さない
+    if (Date.now() - sheetTapHandled.at < 700) return;
     if (Date.now() < suppressSheetClickUntil && !tapEl) return;
     const fbtn = e.target.closest('.sheet-filter-btn');
     if (fbtn) { handleSheetFilterButton(fbtn); return; }
@@ -3277,29 +3310,41 @@
     });
     showToast(`${rows.length}行を貼り付けました`);
   });
-  // Enter／Escape で確定・取消した直後の change（blur時）で
+  // Enter／Escape／✓／✕ で確定・取消した直後の change（blur時）で
   // 移動先セルへ式を書き込んだり途中式を確定したりしないための抑止
-  let suppressSheetFormulaChange = false;
+  function commitFormulaEdit(moveDown = true) {
+    if (!sheet) return;
+    suppressSheetFormulaChange = true;
+    const target = sheetFormulaEdit || { r: sheet.selR, c: sheet.selC };
+    const beforeR = sheet.selR;
+    if (setSheetCell(target.r, target.c, sheetFormulaInput.value)) renderSheet();
+    endFormulaPick();
+    setSheetFormulaEdit(false);
+    selectSheetCell(target.r, target.c, false);
+    if (moveDown && sheet.selR === beforeR) moveSheetCell(1, 0);
+    sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
+    sheetScroll.focus();
+    setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
+  }
+  function cancelFormulaEdit() {
+    if (!sheet) return;
+    suppressSheetFormulaChange = true;
+    const target = sheetFormulaEdit || { r: sheet.selR, c: sheet.selC };
+    endFormulaPick();
+    setSheetFormulaEdit(false);
+    selectSheetCell(target.r, target.c, false);
+    sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
+    sheetScroll.focus();
+    setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
+  }
   sheetFormulaInput.addEventListener('keydown', (e) => {
     if (!sheet) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      suppressSheetFormulaChange = true;
-      const beforeR = sheet.selR;
-      if (setSheetCell(sheet.selR, sheet.selC, sheetFormulaInput.value)) renderSheet();
-      endFormulaPick();
-      if (sheet.selR === beforeR) moveSheetCell(1, 0);
-      else selectSheetCell(sheet.selR, sheet.selC);
-      sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
-      sheetScroll.focus();
-      setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
+      commitFormulaEdit(true);
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      suppressSheetFormulaChange = true;
-      endFormulaPick();
-      sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
-      sheetScroll.focus();
-      setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
+      cancelFormulaEdit();
     }
   });
   sheetNewlineBtn.addEventListener('pointerdown', (e) => e.preventDefault());
@@ -3371,11 +3416,19 @@
   }
   sheetFormulaInput.addEventListener('change', () => {
     if (suppressSheetFormulaChange) { suppressSheetFormulaChange = false; return; }
+    // 関数入力中は blur で確定しない。実機ではセルタップ時に
+    // pointerdown を止めても blur/change が来ることがあり、それで確定してしまうと
+    // 以後のセル選択がセル入力に吸われる。確定は Enter／✓ のみ。
+    if (sheetFormulaEdit) return;
     if (!sheet) return;
-    if (setSheetCell(sheet.selR, sheet.selC, sheetFormulaInput.value)) {
+    const target = sheetFormulaEdit || { r: sheet.selR, c: sheet.selC };
+    if (setSheetCell(target.r, target.c, sheetFormulaInput.value)) {
       renderSheet();
-      selectSheetCell(sheet.selR, sheet.selC, false);
     }
+    endFormulaPick();
+    setSheetFormulaEdit(false);
+    selectSheetCell(target.r, target.c, false);
+    sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
   });
 
 
@@ -4776,6 +4829,162 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  // ==========================================
+  // xlsx出力（外部依存ゼロ：OOXMLを自前ZIPで生成）
+  // 数式・数値・文字列（inlineStr）・列幅・行高・枠固定・折り返しを出す
+  // ==========================================
+  function xmlEscape(text) {
+    return String(text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      // XML 1.0で使えない制御文字を除去（タブ・改行は保持）
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
+  }
+  function xlsxFormulaText(raw) {
+    // +SUM(...) は SUM(...) として出す。; 区切りは文字列外だけ , に寄せる
+    let src = raw.slice(1);
+    let out = '';
+    let inStr = false;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (ch === '"') {
+        if (inStr && src[i + 1] === '"') { out += '""'; i++; continue; }
+        inStr = !inStr;
+        out += ch;
+      } else if (ch === ';' && !inStr) {
+        out += ',';
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+  function buildXlsxSheetXml(rows, tab) {
+    const cols = Math.max(1, ...rows.map((r) => r.length));
+    let colsXml = '<cols>';
+    for (let c = 0; c < cols; c++) {
+      const w = Math.max(4, Math.round((sheetColWidth(c) / 7.5) * 100) / 100);
+      colsXml += `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`;
+    }
+    colsXml += '</cols>';
+    const freeze = (tab && tab.sheetFreeze) || { rows: 0, cols: 0 };
+    let viewXml = '<sheetViews><sheetView workbookViewId="0">';
+    if (freeze.rows > 0 || freeze.cols > 0) {
+      const topLeft = colName(freeze.cols) + (freeze.rows + 1);
+      const pane = freeze.rows > 0 && freeze.cols > 0 ? 'bottomRight'
+        : freeze.rows > 0 ? 'bottomLeft' : 'topRight';
+      viewXml += `<pane${freeze.cols ? ` xSplit="${freeze.cols}"` : ''}` +
+        `${freeze.rows ? ` ySplit="${freeze.rows}"` : ''}` +
+        ` topLeftCell="${topLeft}" activePane="${pane}" state="frozen"/>` +
+        `<selection pane="${pane}" activeCell="${topLeft}" sqref="${topLeft}"/>`;
+    }
+    viewXml += '</sheetView></sheetViews>';
+    const numRe = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/;
+    let rowsXml = '';
+    rows.forEach((row, r) => {
+      const rh = sheetRowHeight(r);
+      let cells = '';
+      row.forEach((raw, c) => {
+        const value = raw ?? '';
+        if (value === '') return;
+        const ref = colName(c) + (r + 1);
+        const wrap = value.includes('\n') ? ' s="1"' : '';
+        if (isSheetFormulaText(value)) {
+          const display = sheet && sheet.tabId === (tab && tab.id)
+            ? sheetDisplayValue(r, c) : '';
+          const f = `<f>${xmlEscape(xlsxFormulaText(value))}</f>`;
+          if (display !== '' && numRe.test(String(display).trim())) {
+            cells += `<c r="${ref}"${wrap}>${f}<v>${String(display).trim()}</v></c>`;
+          } else if (display !== '' && !String(display).startsWith('#')) {
+            cells += `<c r="${ref}" t="str"${wrap}>${f}<v>${xmlEscape(display)}</v></c>`;
+          } else {
+            cells += `<c r="${ref}"${wrap}>${f}</c>`;
+          }
+        } else if (numRe.test(value.trim())) {
+          cells += `<c r="${ref}"${wrap}><v>${value.trim()}</v></c>`;
+        } else {
+          cells += `<c r="${ref}" t="inlineStr"${wrap}><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`;
+        }
+      });
+      if (cells || rh) {
+        rowsXml += `<row r="${r + 1}"${rh ? ` ht="${Math.round(rh * 0.75 * 100) / 100}" customHeight="1"` : ''}>${cells}</row>`;
+      }
+    });
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      viewXml +
+      `<sheetFormatPr defaultRowHeight="15"/>${colsXml}<sheetData>${rowsXml}</sheetData></worksheet>`;
+  }
+  async function exportSheetXlsx() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    // 編集中の内容を先に確定してから出す
+    if (sheetFormulaEdit) commitFormulaEdit(false);
+    const inline = sheetTable.querySelector('.sheet-cell-input');
+    if (inline) inline.blur();
+    let rows;
+    if (sheet && sheet.tabId === tab.id) {
+      rows = sheet.rows;
+    } else {
+      const delim = sheetDelimiterForTab(tab) || guessDelimiter(editor.value);
+      rows = parseDelimited(editor.value, delim).rows;
+      const cols = Math.max(1, ...rows.map((r) => r.length));
+      rows.forEach((r) => { while (r.length < cols) r.push(''); });
+    }
+    const baseName = (tab.fileName || tab.title || 'sheet')
+      .replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_') || 'sheet';
+    const sheetName = (baseName.replace(/[\[\]:*?/\\]/g, ' ').trim() || 'Sheet1').slice(0, 31);
+    const files = [
+      { name: '[Content_Types].xml', content:
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        '</Types>' },
+      { name: '_rels/.rels', content:
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '</Relationships>' },
+      { name: 'xl/workbook.xml', content:
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        `<sheets><sheet name="${xmlEscape(sheetName)}" sheetId="1" r:id="rId1"/></sheets>` +
+        '<calcPr fullCalcOnLoad="1"/></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', content:
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        '</Relationships>' },
+      { name: 'xl/styles.xml', content:
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+        '<fills count="2"><fill><patternFill patternType="none"/></fill>' +
+        '<fill><patternFill patternType="gray125"/></fill></fills>' +
+        '<borders count="1"><border/></borders>' +
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+        '<cellXfs count="2">' +
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1">' +
+        '<alignment wrapText="1" vertical="top"/></xf>' +
+        '</cellXfs>' +
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+        '</styleSheet>' },
+      { name: 'xl/worksheets/sheet1.xml', content: buildXlsxSheetXml(rows, tab) }
+    ];
+    const blob = await createZipBlob(files);
+    const xlsxBlob = new Blob([blob],
+      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    triggerDownload(xlsxBlob, baseName + '.xlsx');
+    showToast(`「${baseName}.xlsx」を出力しました`);
+  }
+
 
   // ==========================================
   // 12.5 ファイル往復（開く／ZIP取込／上書き保存）
@@ -5073,6 +5282,7 @@
   }
 
   function openSaveModal(initialMode = 'single') {
+    if (sheetFormulaEdit) commitFormulaEdit(false);
     saveWorkspaceImmediate();
     const activeTab = getActiveTab();
     const { filename, detected } = suggestFilenameForTab(activeTab);
@@ -5731,6 +5941,7 @@
       case 'overwrite': if (tab) overwriteSave(tab); break;
       case 'saveAs': openSaveModal('single'); break;
       case 'saveZip': openSaveModal('zip'); break;
+      case 'saveXlsx': exportSheetXlsx(); break;
       case 'rename': openRenameModal(activeTabId); break;
       case 'closeTab': closeTab(activeTabId); break;
       case 'undo': performUndo(); break;
