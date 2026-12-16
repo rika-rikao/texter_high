@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17a';
+  const APP_VERSION = '2026-12-17b';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -2359,11 +2359,25 @@
   }
   applySheetWrap();
   let pendingSheetTap = null; // 編集中に別セルをタップした場合の移動先
+  // 関数入力はセル内では受け付けず、数式バーでのみ入力する。
+  // セル側は選択・参照範囲指定専用にするための移行先。
+  function focusFormulaBarForEdit(value, caret) {
+    sheetFormulaInput.value = value;
+    sheetFormulaInput.focus({ preventScroll: true });
+    const pos = caret === undefined || caret === null ? value.length : caret;
+    sheetFormulaInput.setSelectionRange(pos, pos);
+    updateFormulaPickMode();
+  }
   function startSheetCellEdit(initialValue) {
     if (!sheet) return;
     const td = sheetTable.querySelector(`td[data-r="${sheet.selR}"][data-c="${sheet.selC}"]`);
     if (!td || td.querySelector('.sheet-cell-input')) return;
     const current = sheet.rows[sheet.selR][sheet.selC] ?? '';
+    const startValue = initialValue !== undefined ? initialValue : current;
+    if (isFormulaEditValue(startValue)) {
+      focusFormulaBarForEdit(startValue);
+      return;
+    }
     td.innerHTML = '';
     const input = document.createElement('textarea');
     input.className = 'sheet-cell-input';
@@ -2383,9 +2397,16 @@
     if (initialValue === undefined) input.select();
     else input.setSelectionRange(input.value.length, input.value.length);
     let done = false;
+    let transferringToFormulaBar = false;
     const finish = (commit, move, refocus) => {
       if (done) return;
       done = true;
+      if (transferringToFormulaBar) {
+        // 数式バーへ移るだけなので、途中式をセルへ確定しない
+        renderSheet();
+        selectSheetCell(sheet.selR, sheet.selC, false);
+        return;
+      }
       const beforeR = sheet.selR;
       if (commit) setSheetCell(sheet.selR, sheet.selC, input.value);
       renderSheet();
@@ -2406,6 +2427,14 @@
     input.addEventListener('input', () => {
       fitRows();
       sheetFormulaInput.value = input.value;
+      // = / + で関数入力になった瞬間に数式バーへ移し、セル内入力を封じる
+      if (isFormulaEditValue(input.value)) {
+        const value = input.value;
+        const caret = input.selectionStart;
+        transferringToFormulaBar = true;
+        input.blur();
+        focusFormulaBarForEdit(value, caret);
+      }
     });
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -3248,18 +3277,29 @@
     });
     showToast(`${rows.length}行を貼り付けました`);
   });
+  // Enter／Escape で確定・取消した直後の change（blur時）で
+  // 移動先セルへ式を書き込んだり途中式を確定したりしないための抑止
+  let suppressSheetFormulaChange = false;
   sheetFormulaInput.addEventListener('keydown', (e) => {
     if (!sheet) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
+      suppressSheetFormulaChange = true;
       const beforeR = sheet.selR;
       if (setSheetCell(sheet.selR, sheet.selC, sheetFormulaInput.value)) renderSheet();
+      endFormulaPick();
       if (sheet.selR === beforeR) moveSheetCell(1, 0);
       else selectSheetCell(sheet.selR, sheet.selC);
+      sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
       sheetScroll.focus();
+      setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
     } else if (e.key === 'Escape') {
-      updateSheetFormulaBar();
+      e.preventDefault();
+      suppressSheetFormulaChange = true;
+      endFormulaPick();
+      sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
       sheetScroll.focus();
+      setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
     }
   });
   sheetNewlineBtn.addEventListener('pointerdown', (e) => e.preventDefault());
@@ -3330,6 +3370,7 @@
     return parseFloat(getComputedStyle(editor).lineHeight) || 23.25;
   }
   sheetFormulaInput.addEventListener('change', () => {
+    if (suppressSheetFormulaChange) { suppressSheetFormulaChange = false; return; }
     if (!sheet) return;
     if (setSheetCell(sheet.selR, sheet.selC, sheetFormulaInput.value)) {
       renderSheet();
