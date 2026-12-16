@@ -1,7 +1,7 @@
 {
-  "name": "JotaPWA Editor",
-  "short_name": "JotaPWA",
-  "description": "高速・高機能なPWAテキストエディタ",
+  "name": "CliPage",
+  "short_name": "CliPage",
+  "description": "スマホ用テキスト＆表計算エディタ。ファイル／ZIPの往復、CSV/TSV表計算表示、縦書き対応",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

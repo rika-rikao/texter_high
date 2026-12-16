@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-16g';
+  const APP_VERSION = '2026-12-16j';
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -879,7 +879,7 @@
   function setLineNumbersVisible(visible) {
     showLineNumbers = visible;
     localStorage.setItem('jota_pwa_linenumbers', visible ? '1' : '0');
-    lineGutter.classList.toggle('hidden', !visible);
+    lineGutter.classList.toggle('hidden', !visible || isVertical);
     gutterCache = { text: null, width: 0, wrap: null };
     if (visible) renderLineNumbers();
     updateFastScrollbar();
@@ -1452,6 +1452,7 @@
     }
     html += '</tbody>';
     sheetTable.innerHTML = html;
+    applySheetZoom();
     const capped = sheet.rows.length > renderRows || sheet.cols > renderCols;
     sheetInfo.textContent = `${sheet.rows.length}行×${sheet.cols}列${sheet.delim === '\t' ? ' TSV' : ' CSV'}${capped ? `（表示は${renderRows}行×${renderCols}列まで）` : ''}`;
     updateSheetFormulaBar();
@@ -1778,6 +1779,58 @@
   });
   sheetNewlineBtn.addEventListener('pointerdown', (e) => e.preventDefault());
   sheetNewlineBtn.addEventListener('click', insertSheetNewline);
+  // ピンチ操作で拡大縮小（テキストは文字サイズ、表はズーム倍率）
+  let editorFontPx = Math.max(10, Math.min(30, Number(localStorage.getItem('jota_pwa_editor_font')) || 15));
+  let sheetZoom = Math.max(0.6, Math.min(2, Number(localStorage.getItem('jota_pwa_sheet_zoom')) || 1));
+  function applyEditorFont() {
+    editor.style.fontSize = editorFontPx + 'px';
+    editorHighlight.style.fontSize = editorFontPx + 'px';
+    if (lineGutterInner) lineGutterInner.style.fontSize = Math.max(10, editorFontPx - 3) + 'px';
+    gutterCache = { text: null, width: 0, wrap: null };
+    if (showLineNumbers && !isVertical) renderLineNumbers();
+    syncHighlightScroll();
+  }
+  function applySheetZoom() {
+    sheetTable.style.zoom = sheetZoom;
+  }
+  function attachPinch(el, getValue, setValue, save) {
+    let startDist = 0, startValue = 0;
+    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    el.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 2) { startDist = dist(e.touches); startValue = getValue(); }
+    }, { passive: true });
+    el.addEventListener('touchmove', (e) => {
+      if (e.touches.length !== 2 || !startDist) return;
+      e.preventDefault();
+      setValue(startValue * dist(e.touches) / startDist);
+    }, { passive: false });
+    el.addEventListener('touchend', () => { if (startDist) { startDist = 0; save(); } });
+    el.addEventListener('touchcancel', () => { startDist = 0; });
+  }
+  attachPinch(editor,
+    () => editorFontPx,
+    (v) => { editorFontPx = Math.max(10, Math.min(30, v)); applyEditorFont(); },
+    () => localStorage.setItem('jota_pwa_editor_font', String(Math.round(editorFontPx * 10) / 10)));
+  attachPinch(sheetScroll,
+    () => sheetZoom,
+    (v) => { sheetZoom = Math.max(0.6, Math.min(2, v)); applySheetZoom(); },
+    () => localStorage.setItem('jota_pwa_sheet_zoom', String(Math.round(sheetZoom * 100) / 100)));
+
+  // 縦書き（表示＞縦書き）
+  let isVertical = localStorage.getItem('jota_pwa_vertical') === '1';
+  function applyVertical() {
+    document.body.classList.toggle('vertical-writing', isVertical);
+    lineGutter.classList.toggle('hidden', !showLineNumbers || isVertical);
+    if (!isVertical && showLineNumbers) renderLineNumbers();
+    renderHighlight();
+    syncHighlightScroll();
+    updateFastScrollbar();
+  }
+  function setVertical(on) {
+    isVertical = on;
+    localStorage.setItem('jota_pwa_vertical', on ? '1' : '0');
+    applyVertical();
+  }
   sheetFormulaInput.addEventListener('change', () => {
     if (!sheet) return;
     if (setSheetCell(sheet.selR, sheet.selC, sheetFormulaInput.value)) {
@@ -2684,7 +2737,7 @@
     if (tabLongPressTimer) clearTimeout(tabLongPressTimer);
     tabLongPressTimer = setTimeout(() => {
       showTabContextMenu(tabTouchStartPos.x, tabTouchStartPos.y, targetId);
-    }, 520);
+    }, 800);
   }, { passive: true });
 
   tabBarWrapper.addEventListener('touchmove', (e) => {
@@ -2720,7 +2773,7 @@
       if (editor.selectionEnd > editor.selectionStart || isSelectLocked) {
         showContextMenu(touchStartPos.x, touchStartPos.y);
       }
-    }, 520);
+    }, 800);
   }, { passive: true });
 
   editor.addEventListener('touchmove', (e) => {
@@ -3972,10 +4025,13 @@
     cursorBar.querySelectorAll('[data-cursor]').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => e.preventDefault());
       btn.addEventListener('click', () => {
-        const dir = btn.dataset.cursor;
+        let dir = btn.dataset.cursor;
         if (dir === 'top') jumpToTop();
         else if (dir === 'bottom') jumpToBottom();
-        else moveCaret(dir);
+        else {
+          if (isVertical) dir = { left: 'down', right: 'up', up: 'left', down: 'right' }[dir] || dir;
+          moveCaret(dir);
+        }
       });
     });
     btnSelectLockBar.addEventListener('pointerdown', (e) => e.preventDefault());
@@ -4071,6 +4127,7 @@
     document.getElementById('menuLineNumbers').classList.toggle('checked', showLineNumbers);
     document.getElementById('menuSelectLock').classList.toggle('checked', isSelectLocked);
     document.getElementById('menuTableView').classList.toggle('checked', !!(tab && tab.viewMode === 'table'));
+    document.getElementById('menuVertical').classList.toggle('checked', isVertical);
   }
   menuBar.querySelectorAll('.menu').forEach((menu) => {
     const title = menu.querySelector('.menu-title');
@@ -4147,6 +4204,7 @@
       case 'lineNumbers': setLineNumbersVisible(!showLineNumbers); break;
       case 'wrap': toggleWordWrap(); break;
       case 'tableView': setTableView(!(tab && tab.viewMode === 'table')); break;
+      case 'vertical': setVertical(!isVertical); break;
       case 'theme': toggleTheme(); break;
       case 'about':
         if (aboutVersion) aboutVersion.textContent = APP_VERSION;
@@ -4217,7 +4275,9 @@
     updateStatusBar();
     updateFastScrollbar();
     syncSheetView();
-    lineGutter.classList.toggle('hidden', !showLineNumbers);
+    applyEditorFont();
+    applyVertical();
+    lineGutter.classList.toggle('hidden', !showLineNumbers || isVertical);
     if (showLineNumbers) renderLineNumbers();
 
     if ('launchQueue' in window && window.launchQueue.setConsumer) {

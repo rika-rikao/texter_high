@@ -1395,3 +1395,45 @@ body.sheet-nowrap .sheet-cell { max-height: 38px; }
 /* アイコン化で細くなったので縦画面でも選択系を表示 */
 .toolbar .group-select { display: flex; }
 .sheet-table { width: max-content; }
+
+/* --- 2026-12-16h: 最上部ツールバーの四隅欠け対策＋表ツールバーの全ボタン表示 --- */
+/* ツールバーが最上部に来たので、メニューバーと同じだけ角から内側へ寄せる */
+@media (max-width: 900px) {
+  .toolbar {
+    padding-left: max(24px, env(safe-area-inset-left));
+    padding-right: max(24px, env(safe-area-inset-right));
+  }
+}
+@media (orientation: landscape) and (max-height: 620px) {
+  .toolbar {
+    padding-left: max(44px, env(safe-area-inset-left));
+    padding-right: max(44px, env(safe-area-inset-right));
+  }
+}
+@media (max-width: 900px) {
+  .sheet-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-left: max(24px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+}
+@media (max-width: 430px) {
+  /* 左右24px寄せでもアイコン全部が1行に収まるよう少しだけ詰める */
+  .toolbar .tool-btn { min-width: 28px; padding: 3px 4px; }
+  .toolbar-divider { margin: 0 2px; }
+}
+
+/* ピンチ拡大縮小：ブラウザ側ピンチは止めて自前で処理（1本指スクロールは維持） */
+.editor-textarea, .sheet-scroll { touch-action: pan-x pan-y; }
+/* 縦書き */
+body.vertical-writing .editor-layer {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  padding: 12px 14px 14px 28px;
+}
+body.vertical-writing .editor-textarea {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+body.vertical-writing .fast-scroll-track { display: none; }
