@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jota-pwa-v9';
+const CACHE_NAME = 'jota-pwa-20261216a';
 const ASSETS = [
   './',
   './index.html',
@@ -90,18 +90,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (event.request.method !== 'GET') return;
+
+  // 本体ファイルはネットワーク優先（2.5秒でキャッシュへフォールバック）。
+  // 以前はキャッシュ優先だったため、差し替え直後の1回目の起動が旧版になり、
+  // 「修正が効いていない」ように見えることがあった。オフライン時はキャッシュで起動する。
+  const CORE = ['/', '/index.html', '/app.js', '/style.css', '/manifest.json'];
+  const isCore = url.origin === self.location.origin &&
+    CORE.some((p) => url.pathname === p || url.pathname.endsWith(p));
+
+  const fetchAndCache = fetch(event.request).then((response) => {
+    if (response && response.status === 200) {
+      const clone = response.clone();
+      caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+    }
+    return response;
+  });
+
+  if (isCore) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (!cached) return fetchAndCache;
+        const timeout = new Promise((resolve) => setTimeout(() => resolve(cached), 2500));
+        return Promise.race([fetchAndCache.catch(() => cached), timeout]);
+      })
+    );
+    return;
+  }
+
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const fetchPromise = fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+    caches.match(event.request).then((cached) => cached || fetchAndCache.catch(() => cached))
   );
 });

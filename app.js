@@ -1,6 +1,7 @@
 (() => {
   'use strict';
 
+  const APP_VERSION = '2026-12-16a';
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -3489,7 +3490,7 @@
       case 'wrap': toggleWordWrap(); break;
       case 'theme': toggleTheme(); break;
       case 'about':
-        showToast('JotaPWA Editor：ファイル／ZIPの往復ができるPWAテキストエディタ');
+        showToast(`JotaPWA Editor ${APP_VERSION}：ファイル／ZIPの往復ができるPWAテキストエディタ`);
         break;
     }
   });
@@ -3577,7 +3578,18 @@
     });
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch((err) => {
+      // 旧版がキャッシュから起動し続けて「修正が効いていない」ように見えるのを防ぐ。
+      // 復帰時にも更新確認し、新しいSWが有効化されたら知らせる（再読み込みで新版になる）。
+      let hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController) showToast('新しい版があります。再読み込みで反映されます');
+        hadController = true;
+      });
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) reg.update().catch(() => {});
+        });
+      }).catch((err) => {
         console.warn('ServiceWorker registration failed:', err);
       });
     }
