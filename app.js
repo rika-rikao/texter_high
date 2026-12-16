@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-16a';
+  const APP_VERSION = '2026-12-16c';
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -48,6 +48,9 @@
   const jumpLineInput = document.getElementById('jumpLineInput');
   const jumpLineRange = document.getElementById('jumpLineRange');
   const jumpPreview = document.getElementById('jumpPreview');
+  const aboutModal = document.getElementById('aboutModal');
+  const aboutVersion = document.getElementById('aboutVersion');
+  const appVersionLabel = document.getElementById('appVersionLabel');
   const btnOverwriteSave = document.getElementById('btnOverwriteSave');
   const saveNote = document.getElementById('saveNote');
 
@@ -141,6 +144,11 @@
   let selectAnchor = null;
   let selectFocus = null;
   let pendingSelectionSnapshot = null;
+  let editorHasFocus = false;
+  let lockedSelectionVisual = false;
+  let lockedSelectionRestoreTimer = null;
+  let viewportTransitionUntil = 0;
+  let viewportTransitionScrollTop = null;
 
   // スクロール連動選択用
   let lastScrollTop = 0;
@@ -720,10 +728,23 @@
       }
     }
 
+    const lockedRange = (isSelectLocked && lockedSelectionVisual && selectAnchor !== null && selectFocus !== null)
+      ? { start: Math.min(selectAnchor, selectFocus), end: Math.max(selectAnchor, selectFocus) }
+      : null;
     const out = [];
     let inSearchHit = false;
+    let inLockedSelection = false;
 
     for (let i = 0; i < len; i++) {
+      const selected = !!lockedRange && i >= lockedRange.start && i < lockedRange.end;
+      if (selected && !inLockedSelection) {
+        out.push('<span class="hl-locked-selection">');
+        inLockedSelection = true;
+      } else if (!selected && inLockedSelection) {
+        if (inSearchHit) { out.push('</span>'); inSearchHit = false; }
+        out.push('</span>');
+        inLockedSelection = false;
+      }
       const hit = searchHitMap ? searchHitMap[i] === 1 : false;
       if (hit && !inSearchHit) {
         out.push('<span class="hl-search">');
@@ -749,6 +770,7 @@
       }
     }
     if (inSearchHit) out.push('</span>');
+    if (inLockedSelection) out.push('</span>');
     out.push('\u200b');
 
     editorHighlight.innerHTML = out.join('');
@@ -1255,6 +1277,7 @@
     if (btnSelectLockBar) btnSelectLockBar.classList.toggle('active', isSelectLocked);
     editor.classList.toggle('select-locked', isSelectLocked);
 
+    lockedSelectionVisual = false;
     if (isSelectLocked) {
       if (dir === 'backward') {
         selectAnchor = end;
@@ -1290,12 +1313,65 @@
 
   function resetSelectLock() {
     isSelectLocked = false;
+    lockedSelectionVisual = false;
+    viewportTransitionUntil = 0;
+    viewportTransitionScrollTop = null;
+    if (lockedSelectionRestoreTimer) clearTimeout(lockedSelectionRestoreTimer);
     if (btnSelectLockBar) btnSelectLockBar.classList.remove('active');
     selectAnchor = null;
     selectFocus = null;
     scrollDeltaAcc = 0;
     btnSelectLock.classList.remove('active');
     editor.classList.remove('select-locked');
+  }
+
+  function getLockedRange() {
+    if (!isSelectLocked || selectAnchor === null || selectFocus === null) return null;
+    return {
+      start: Math.min(selectAnchor, selectFocus),
+      end: Math.max(selectAnchor, selectFocus),
+      direction: selectFocus < selectAnchor ? 'backward' : 'forward'
+    };
+  }
+
+  function restoreLockedSelection(scrollTop = null) {
+    const range = getLockedRange();
+    if (!range) return false;
+    const savedScroll = scrollTop === null ? editor.scrollTop : scrollTop;
+    try {
+      editor.setSelectionRange(range.start, range.end, range.direction);
+    } catch (_) {
+      return false;
+    }
+    editor.scrollTop = savedScroll;
+    lastScrollTop = editor.scrollTop;
+    syncHighlightScroll();
+    return true;
+  }
+
+  // 仮想キーボードをスワイプで下ろすと、OSがtextareaのネイティブ選択を
+  // 解除したりblurしたりすることがある。選択ロックの範囲自体は保持し、
+  // 背面レイヤーに選択色を残したうえで、落ち着いた時点で範囲を戻す。
+  function preserveLockedSelectionDuringViewportChange() {
+    if (!getLockedRange()) return;
+    if (viewportTransitionScrollTop === null) viewportTransitionScrollTop = editor.scrollTop;
+    viewportTransitionUntil = Date.now() + 900;
+    suppressScrollSelection = true;
+    lockedSelectionVisual = true;
+    scrollDeltaAcc = 0;
+    renderHighlight();
+    updateStatusBar();
+
+    if (lockedSelectionRestoreTimer) clearTimeout(lockedSelectionRestoreTimer);
+    lockedSelectionRestoreTimer = setTimeout(() => {
+      const savedScroll = viewportTransitionScrollTop;
+      restoreLockedSelection(savedScroll);
+      viewportTransitionScrollTop = null;
+      suppressScrollSelection = false;
+      renderHighlight();
+      updateStatusBar();
+      updateFastScrollbar();
+    }, 260);
   }
 
   function applyLockRange(newFocus, preserveScroll = false) {
@@ -1401,7 +1477,7 @@
     const deltaY = currentTop - lastScrollTop;
     lastScrollTop = currentTop;
 
-    if (suppressScrollSelection || !isSelectLocked || selectAnchor === null) {
+    if (suppressScrollSelection || Date.now() < viewportTransitionUntil || !isSelectLocked || selectAnchor === null) {
       scrollDeltaAcc = 0;
       return;
     }
@@ -1691,7 +1767,11 @@
     ctxToggleSelectLock.textContent = isSelectLocked ? '選択中解除🔓️' : '選択中🔒️';
     ctxToggleSelectLock.disabled = false;
 
-    const hasSelection = editor.selectionEnd > editor.selectionStart;
+    restoreLockedSelection();
+    const lockedRange = getLockedRange();
+    const hasSelection = lockedRange
+      ? lockedRange.end > lockedRange.start
+      : editor.selectionEnd > editor.selectionStart;
     contextMenu.querySelectorAll('[data-action]').forEach((btn) => {
       const act = btn.dataset.action;
       if (['copy', 'cut', 'toggleTransform', 'delete', 'setSearch', 'setReplaceFrom', 'setReplaceTo'].includes(act)) {
@@ -2919,18 +2999,20 @@
     statusCursor.textContent = `行:${lineIdx + 1} 列:${col + 1}`;
     updateCurrentLineMark();
 
-    const selLen = Math.abs(editor.selectionEnd - editor.selectionStart);
-    statusSelection.textContent = selLen > 0 ? `選択:${selLen}文字` : '';
+    const lockedRange = getLockedRange();
+    const selLen = lockedRange
+      ? lockedRange.end - lockedRange.start
+      : Math.abs(editor.selectionEnd - editor.selectionStart);
+    statusSelection.textContent = selLen > 0 ? `選択:${selLen}` : '';
     statusLength.textContent = `${val.length}文字`;
 
     const detected = detectLanguageAndExt(val);
     const activeTab = getActiveTab();
     const fileExt = activeTab && activeTab.fileName ? (activeTab.fileName.match(/\.([^.]+)$/) || [])[1] : null;
-    statusLang.textContent = fileExt ? `.${fileExt}` : `.${detected.ext}`;
+    statusLang.textContent = fileExt ? `.${fileExt}` : `推定 .${detected.ext}`;
     statusLang.title = fileExt ? `拡張子 .${fileExt}` : `推定: ${detected.label} (.${detected.ext})`;
     if (statusFile) {
-      const lockMark = isSelectLocked ? '選択中🔒️ ' : '';
-      statusFile.textContent = lockMark + (activeTab && activeTab.fileName
+      statusFile.textContent = (activeTab && activeTab.fileName
         ? `${isTabDirty(activeTab) ? '● ' : ''}${activeTab.fileName} ${activeTab.encoding}`
         : (activeTab && isTabDirty(activeTab) ? '● 未保存' : ''));
     }
@@ -3130,7 +3212,27 @@
     if (!isDraggingScroll) updateFastScrollbar();
   });
 
+  editor.addEventListener('focus', () => {
+    editorHasFocus = true;
+    if (getLockedRange()) {
+      requestAnimationFrame(() => {
+        restoreLockedSelection();
+        lockedSelectionVisual = false;
+        renderHighlight();
+        updateStatusBar();
+      });
+    }
+  });
+  editor.addEventListener('blur', () => {
+    editorHasFocus = false;
+    preserveLockedSelectionDuringViewportChange();
+    // blur直後にOSが選択を畳む場合があるため、フォーカスは奪わず範囲だけ戻す。
+    setTimeout(() => restoreLockedSelection(viewportTransitionScrollTop), 0);
+    setTimeout(() => restoreLockedSelection(viewportTransitionScrollTop), 80);
+  });
+
   window.addEventListener('resize', () => {
+    preserveLockedSelectionDuringViewportChange();
     gutterCache.width = 0;
     maybeScheduleLineNumbers();
     updateFastScrollbar();
@@ -3145,6 +3247,7 @@
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', () => {
+      preserveLockedSelectionDuringViewportChange();
       if (!contextMenu.classList.contains('hidden')) {
         repositionMenu(contextMenu, lastContextPoint.x, lastContextPoint.y);
       }
@@ -3353,6 +3456,17 @@
     if (e.key === 'Escape') closeJumpModal();
   });
   statusCursor.addEventListener('click', openJumpModal);
+  if (appVersionLabel) appVersionLabel.textContent = APP_VERSION;
+  if (aboutVersion) aboutVersion.textContent = APP_VERSION;
+  const closeAboutModal = () => aboutModal && aboutModal.classList.add('hidden');
+  document.getElementById('btnCloseAboutModal').addEventListener('click', closeAboutModal);
+  document.getElementById('btnAboutOk').addEventListener('click', closeAboutModal);
+  document.getElementById('btnReloadApp').addEventListener('click', () => window.location.reload());
+  if (aboutModal) {
+    aboutModal.addEventListener('click', (e) => {
+      if (e.target === aboutModal) closeAboutModal();
+    });
+  }
   lineGutter.addEventListener('click', (e) => {
     const el = e.target.closest('.line-number');
     if (el) jumpToLine(parseInt(el.dataset.line, 10));
@@ -3455,7 +3569,12 @@
     const item = e.target.closest('[data-menu-action]');
     if (!item || item.disabled) return;
     closeMenus();
-    if (item.dataset.menuAction.startsWith('transform') && editor.selectionEnd <= editor.selectionStart) {
+    restoreLockedSelection();
+    const menuLockedRange = getLockedRange();
+    const menuHasSelection = menuLockedRange
+      ? menuLockedRange.end > menuLockedRange.start
+      : editor.selectionEnd > editor.selectionStart;
+    if (item.dataset.menuAction.startsWith('transform') && !menuHasSelection) {
       showToast('変換する範囲を選択してください');
       return;
     }
@@ -3490,7 +3609,8 @@
       case 'wrap': toggleWordWrap(); break;
       case 'theme': toggleTheme(); break;
       case 'about':
-        showToast(`JotaPWA Editor ${APP_VERSION}：ファイル／ZIPの往復ができるPWAテキストエディタ`);
+        if (aboutVersion) aboutVersion.textContent = APP_VERSION;
+        if (aboutModal) aboutModal.classList.remove('hidden');
         break;
     }
   });

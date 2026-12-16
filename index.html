@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>JotaPWA Editor</title>
-  <link rel="manifest" href="./manifest.json" />
+  <link rel="manifest" href="./manifest.json?v=20261216c" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=20261216c" />
 </head>
 <body>
   <div id="app" class="app-container">
     <!-- メニューバー（Windowsソフト風・最上部） -->
     <nav id="menuBar" class="menu-bar" aria-label="メニュー">
       <div class="menu" data-menu="file">
-        <button type="button" class="menu-title">ファイル(F)</button>
+        <button type="button" class="menu-title">ファイル<span class="menu-accesskey">(F)</span></button>
         <div class="menu-dropdown hidden">
           <button type="button" class="menu-item" data-menu-action="newTab">新しいタブ<span class="menu-key"></span></button>
           <button type="button" class="menu-item" data-menu-action="open">開く…<span class="menu-key">Ctrl+O</span></button>
@@ -29,7 +29,7 @@
         </div>
       </div>
       <div class="menu" data-menu="edit">
-        <button type="button" class="menu-title">編集(E)</button>
+        <button type="button" class="menu-title">編集<span class="menu-accesskey">(E)</span></button>
         <div class="menu-dropdown hidden">
           <button type="button" class="menu-item" data-menu-action="undo" id="menuUndo">元に戻す<span class="menu-key">Ctrl+Z</span></button>
           <button type="button" class="menu-item" data-menu-action="redo" id="menuRedo">やり直す<span class="menu-key">Ctrl+Y</span></button>
@@ -37,7 +37,6 @@
           <button type="button" class="menu-item" data-menu-action="selectAll">全選択</button>
           <button type="button" class="menu-item" data-menu-action="selectLock" id="menuSelectLock">選択ロック</button>
           <button type="button" class="menu-item" data-menu-action="format">行頭揃え（インデント）</button>
-          <button type="button" class="menu-item" data-menu-action="jump">指定行へジャンプ…<span class="menu-key">Ctrl+G</span></button>
           <div class="menu-sep"></div>
           <button type="button" class="menu-item" data-menu-action="transformIme">漢字 / IME変換 (Mozc)…</button>
           <button type="button" class="menu-item" data-menu-action="transformRomaji">ローマ字 → ひらがな</button>
@@ -48,9 +47,10 @@
         </div>
       </div>
       <div class="menu" data-menu="search">
-        <button type="button" class="menu-title">検索(S)</button>
+        <button type="button" class="menu-title">検索<span class="menu-accesskey">(S)</span></button>
         <div class="menu-dropdown hidden">
           <button type="button" class="menu-item" data-menu-action="search" id="menuSearch">検索・置換<span class="menu-key">Ctrl+F</span></button>
+          <button type="button" class="menu-item" data-menu-action="jump">指定行へジャンプ…<span class="menu-key">Ctrl+G</span></button>
           <div class="menu-sep"></div>
           <button type="button" class="menu-item" data-menu-action="findNext">次を検索<span class="menu-key">F3</span></button>
           <button type="button" class="menu-item" data-menu-action="findPrev">前を検索<span class="menu-key">Shift+F3</span></button>
@@ -60,7 +60,7 @@
         </div>
       </div>
       <div class="menu" data-menu="view">
-        <button type="button" class="menu-title">表示(V)</button>
+        <button type="button" class="menu-title">表示<span class="menu-accesskey">(V)</span></button>
         <div class="menu-dropdown hidden">
           <button type="button" class="menu-item" data-menu-action="toolbar" id="menuToolbar">ツールバー</button>
           <button type="button" class="menu-item" data-menu-action="lineNumbers" id="menuLineNumbers">行番号</button>
@@ -69,12 +69,12 @@
         </div>
       </div>
       <div class="menu" data-menu="help">
-        <button type="button" class="menu-title">ヘルプ(H)</button>
+        <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">JotaPWA Editor について</button>
+          <button type="button" class="menu-item" data-menu-action="about">JotaPWA Editor について（2026-12-16c）</button>
         </div>
       </div>
-      <span class="menu-bar-title">JotaPWA Editor</span>
+      <span class="menu-bar-title">JotaPWA Editor</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16c</span>
     </nav>
 
     <!-- タブバー -->
@@ -176,7 +176,7 @@
       <span id="statusLength">0文字</span>
       <span id="statusWrap">折返:ON</span>
       <span id="statusFile" class="status-file"></span>
-      <span id="statusLang" class="status-lang" title="推定された言語・拡張子">Plain Text (.txt)</span>
+      <span id="statusLang" class="status-lang" title="推定された言語・拡張子">推定 .txt</span>
     </footer>
   </div>
 
@@ -366,6 +366,24 @@
     </div>
   </div>
 
-  <script src="./app.js"></script>
+  <!-- バージョン確認 -->
+  <div id="aboutModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
+    <div class="modal-content about-modal-content">
+      <div class="modal-header">
+        <h2 id="aboutTitle">JotaPWA Editor について</h2>
+        <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16c</strong></p>
+        <p class="save-note">ファイル／ZIPの往復ができるPWAテキストエディタです。画面右上の表示でも、現在のバージョンを確認できます。</p>
+        <div class="modal-actions">
+          <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
+          <button id="btnAboutOk" type="button" class="action-btn primary">閉じる</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=20261216c"></script>
 </body>
 </html>
