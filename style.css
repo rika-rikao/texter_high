@@ -814,9 +814,9 @@ html, body {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto;
   grid-template-areas:
+    "toolbar"
     "menu"
     "tab"
-    "toolbar"
     "cursor"
     "search"
     "editor"
@@ -829,6 +829,7 @@ html, body {
 .toolbar { grid-area: toolbar; }
 .cursor-bar { grid-area: cursor; }
 .search-panel { grid-area: search; }
+.table-view { grid-area: editor; min-height: 0; }
 .editor-wrapper { grid-area: editor; min-height: 0; }
 .status-bar { grid-area: status; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
 
@@ -1353,3 +1354,44 @@ body.table-mode .cursor-bar { display: none; }
 body.sheet-nowrap .sheet-table td { height: 38px; }
 body.sheet-nowrap .sheet-cell { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 body.sheet-nowrap .sheet-cell { max-height: 38px; }
+
+/* --- アイコンツールバー（最上部・細め・1行） --- */
+.toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 2px;
+  padding: 3px 6px;
+  padding-top: calc(3px + env(safe-area-inset-top));
+  padding-left: max(10px, env(safe-area-inset-left));
+  padding-right: max(10px, env(safe-area-inset-right));
+}
+.toolbar-group { gap: 2px; }
+.toolbar-divider { height: 18px; margin: 0 3px; }
+.toolbar .tool-btn {
+  min-width: 32px;
+  min-height: 30px;
+  padding: 3px 5px;
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.app-container:not(.toolbar-hidden) .menu-bar { padding-top: 0; min-height: 32px; }
+@media (orientation: landscape) and (max-height: 620px) {
+  .app-container:not(.toolbar-hidden) .menu-bar { min-height: 28px; }
+  .toolbar .tool-btn { min-height: 28px; min-width: 30px; }
+}
+@media (max-width: 430px) {
+  .toolbar .tool-btn { min-width: 30px; font-size: 14px; }
+  .toolbar { padding-left: max(14px, env(safe-area-inset-left)); }
+}
+/* セルサイズ変更（列幅・行高） */
+.sheet-table { table-layout: fixed; }
+.sheet-table thead th, .sheet-table td { min-width: 0; }
+.sheet-table thead th { touch-action: none; }
+.sheet-table th.sheet-row-head { touch-action: none; }
+
+/* アイコン化で細くなったので縦画面でも選択系を表示 */
+.toolbar .group-select { display: flex; }
+.sheet-table { width: max-content; }

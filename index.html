@@ -5,13 +5,47 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>JotaPWA Editor</title>
-  <link rel="manifest" href="./manifest.json?v=20261216f" />
+  <link rel="manifest" href="./manifest.json?v=20261216g" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261216f" />
+  <link rel="stylesheet" href="./style.css?v=20261216g" />
 </head>
 <body>
   <div id="app" class="app-container">
+    <!-- メインツールバー -->
+    <div id="mainToolbar" class="toolbar" role="toolbar" aria-label="エディタメニュー">
+      <div class="toolbar-group group-file">
+        <button id="btnOpenFile" class="tool-btn" title="開く (Ctrl+O)／ZIPも可" aria-label="開く">📂</button>
+        <button id="btnSaveModal" class="tool-btn primary-btn" title="保存 / ZIPまとめ保存 (Ctrl+S)" aria-label="保存">💾</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group group-history">
+        <button id="btnUndo" class="tool-btn" title="元に戻す (Undo)" aria-label="元に戻す" disabled>↶</button>
+        <button id="btnRedo" class="tool-btn" title="やり直す (Redo)" aria-label="やり直す" disabled>↷</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group group-select">
+        <button id="btnSelectLock" class="tool-btn toggle-btn" title="選択中🔒（選択ロック）" aria-label="選択ロック">🔒️</button>
+        <button id="btnSelectAll" class="tool-btn" title="全選択" aria-label="全選択">▦</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group group-cursor">
+        <button id="btnMoveLeft" class="tool-btn" title="左へ移動">←</button>
+        <button id="btnMoveUp" class="tool-btn" title="上へ移動">↑</button>
+        <button id="btnMoveDown" class="tool-btn" title="下へ移動">↓</button>
+        <button id="btnMoveRight" class="tool-btn" title="右へ移動">→</button>
+        <button id="btnTop" class="tool-btn" title="最上部へ">⤒上</button>
+        <button id="btnBottom" class="tool-btn" title="最下部へ">⤓下</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group group-tools">
+        <button id="btnWrapToggle" class="tool-btn toggle-btn active" title="文字列の折返し ON/OFF" aria-label="折返し">↩</button>
+        <button id="btnFormatIndent" class="tool-btn" title="行頭揃え (自動インデント整形)" aria-label="行頭揃え">↹</button>
+        <button id="btnSearchToggle" class="tool-btn toggle-btn" title="検索・置換" aria-label="検索・置換">🔍</button>
+        <button id="btnTheme" class="tool-btn" title="テーマ切替" aria-label="テーマ切替">🌓</button>
+      </div>
+    </div>
+
     <!-- メニューバー（Windowsソフト風・最上部） -->
     <nav id="menuBar" class="menu-bar" aria-label="メニュー">
       <div class="menu" data-menu="file">
@@ -72,10 +106,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">JotaPWA Editor について（2026-12-16f）</button>
+          <button type="button" class="menu-item" data-menu-action="about">JotaPWA Editor について（2026-12-16g）</button>
         </div>
       </div>
-      <span class="menu-bar-title">JotaPWA Editor</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16f</span>
+      <span class="menu-bar-title">JotaPWA Editor</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16g</span>
     </nav>
 
     <!-- タブバー -->
@@ -84,39 +118,6 @@
       <button id="btnNewTab" class="icon-btn tab-add-btn" title="新しいタブ">＋</button>
     </header>
 
-    <!-- メインツールバー -->
-    <div id="mainToolbar" class="toolbar" role="toolbar" aria-label="エディタメニュー">
-      <div class="toolbar-group group-file">
-        <button id="btnOpenFile" class="tool-btn" title="ファイルを開く (Ctrl+O)／ZIPも可">📂開く</button>
-        <button id="btnSaveModal" class="tool-btn primary-btn" title="保存 / ZIPまとめ保存 (Ctrl+S)">💾保存</button>
-      </div>
-      <div class="toolbar-divider"></div>
-      <div class="toolbar-group group-history">
-        <button id="btnUndo" class="tool-btn" title="元に戻す (Undo)" disabled>↶</button>
-        <button id="btnRedo" class="tool-btn" title="やり直す (Redo)" disabled>↷</button>
-      </div>
-      <div class="toolbar-divider"></div>
-      <div class="toolbar-group group-select">
-        <button id="btnSelectLock" class="tool-btn toggle-btn" title="選択ロック (移動やスクロールで選択範囲を変動)">選択中🔒️</button>
-        <button id="btnSelectAll" class="tool-btn" title="全選択">全選択</button>
-      </div>
-      <div class="toolbar-divider"></div>
-      <div class="toolbar-group group-cursor">
-        <button id="btnMoveLeft" class="tool-btn" title="左へ移動">←</button>
-        <button id="btnMoveUp" class="tool-btn" title="上へ移動">↑</button>
-        <button id="btnMoveDown" class="tool-btn" title="下へ移動">↓</button>
-        <button id="btnMoveRight" class="tool-btn" title="右へ移動">→</button>
-        <button id="btnTop" class="tool-btn" title="最上部へ">⤒上</button>
-        <button id="btnBottom" class="tool-btn" title="最下部へ">⤓下</button>
-      </div>
-      <div class="toolbar-divider"></div>
-      <div class="toolbar-group group-tools">
-        <button id="btnWrapToggle" class="tool-btn toggle-btn active" title="文字列の折返し ON/OFF">↩折返</button>
-        <button id="btnFormatIndent" class="tool-btn" title="コードの行頭揃え (自動インデント整形)">↹揃え</button>
-        <button id="btnSearchToggle" class="tool-btn toggle-btn" title="検索・置換">🔍検索</button>
-        <button id="btnTheme" class="tool-btn" title="テーマ切替">🌓</button>
-      </div>
-    </div>
 
     <!-- カーソルキー（常時表示） -->
     <nav id="cursorBar" class="cursor-bar" aria-label="カーソル操作">
@@ -164,6 +165,10 @@
         <button type="button" class="sheet-btn" data-sheet-action="sortDesc" title="選択列で降順（見出し行は固定）">降順</button>
         <label class="sheet-header-toggle"><input id="sheetHeaderFixed" type="checkbox" checked />見出し行</label>
         <button type="button" class="sheet-btn" id="sheetWrapBtn" data-sheet-action="wrapToggle" title="セル内折り返し ON/OFF">折返し</button>
+        <button type="button" class="sheet-btn" data-sheet-action="colNarrow" title="選択列を狭く">幅−</button>
+        <button type="button" class="sheet-btn" data-sheet-action="colWide" title="選択列を広く">幅＋</button>
+        <button type="button" class="sheet-btn" data-sheet-action="rowShort" title="選択行を低く">高−</button>
+        <button type="button" class="sheet-btn" data-sheet-action="rowTall" title="選択行を高く">高＋</button>
         <span id="sheetInfo" class="sheet-info"></span>
       </div>
       <div id="sheetScroll" class="sheet-scroll" tabindex="0">
@@ -399,7 +404,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16f</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16g</strong></p>
         <p class="save-note">ファイル／ZIPの往復ができるPWAテキストエディタです。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -409,6 +414,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261216f"></script>
+  <script src="./app.js?v=20261216g"></script>
 </body>
 </html>

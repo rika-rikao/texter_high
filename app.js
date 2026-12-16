@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-16f';
+  const APP_VERSION = '2026-12-16g';
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -1391,17 +1391,58 @@
     if (on) sheetScroll.focus();
     else editor.focus();
   }
+  const SHEET_DEFAULT_COL_W = 92;
+  const SHEET_DEFAULT_ROW_H = 38;
+  function sheetColWidth(c) {
+    const tab = getActiveTab();
+    const w = tab && tab.sheetColWidths ? tab.sheetColWidths[c] : null;
+    return Math.max(40, Math.min(360, w || SHEET_DEFAULT_COL_W));
+  }
+  function sheetRowHeight(r) {
+    const tab = getActiveTab();
+    const h = tab && tab.sheetRowHeights ? tab.sheetRowHeights[r] : null;
+    return h ? Math.max(24, Math.min(240, h)) : null;
+  }
+  function setSheetColWidth(c, w) {
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.sheetColWidths = tab.sheetColWidths || {};
+    tab.sheetColWidths[c] = Math.max(40, Math.min(360, Math.round(w)));
+  }
+  function setSheetRowHeight(r, h) {
+    const tab = getActiveTab();
+    if (!tab) return;
+    tab.sheetRowHeights = tab.sheetRowHeights || {};
+    tab.sheetRowHeights[r] = Math.max(24, Math.min(240, Math.round(h)));
+  }
+  // 行・列の挿入／削除に合わせてサイズ指定をずらす
+  function shiftSheetSizes(kind, at, delta) {
+    const tab = getActiveTab();
+    if (!tab) return;
+    const map = kind === 'col' ? tab.sheetColWidths : tab.sheetRowHeights;
+    if (!map) return;
+    const next = {};
+    Object.keys(map).forEach((k) => {
+      const i = Number(k);
+      if (delta < 0 && i === at) return;
+      next[i >= at + (delta > 0 ? 1 : 0) ? i + delta : i] = map[k];
+    });
+    if (kind === 'col') tab.sheetColWidths = next; else tab.sheetRowHeights = next;
+  }
   function renderSheet() {
     if (!sheet) return;
     const renderRows = Math.min(sheet.rows.length, SHEET_MAX_RENDER_ROWS);
     const renderCols = Math.min(sheet.cols, SHEET_MAX_RENDER_COLS);
-    let html = '<thead><tr><th class="sheet-corner"></th>';
+    let html = '<colgroup><col style="width:42px" />';
+    for (let c = 0; c < renderCols; c++) html += `<col data-col="${c}" style="width:${sheetColWidth(c)}px" />`;
+    html += '</colgroup><thead><tr><th class="sheet-corner"></th>';
     for (let c = 0; c < renderCols; c++) {
       html += `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}">${colName(c)}</th>`;
     }
     html += '</tr></thead><tbody>';
     for (let r = 0; r < renderRows; r++) {
-      html += `<tr><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}" data-row="${r}">${r + 1}</th>`;
+      const rh = sheetRowHeight(r);
+      html += `<tr${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}" data-row="${r}">${r + 1}</th>`;
       for (let c = 0; c < renderCols; c++) {
         const v = sheet.rows[r][c] ?? '';
         const num = v.trim() !== '' && Number.isFinite(Number(v.replace(/,/g, '')));
@@ -1557,20 +1598,32 @@
         renderSheet();
         selectSheetCell(sheet.selR, sheet.selC, false);
         break;
+      case 'colNarrow': case 'colWide':
+        setSheetColWidth(selC, sheetColWidth(selC) + (action === 'colWide' ? 24 : -24));
+        renderSheet(); selectSheetCell(selR, selC, false); scheduleSave();
+        break;
+      case 'rowShort': case 'rowTall':
+        setSheetRowHeight(selR, (sheetRowHeight(selR) || SHEET_DEFAULT_ROW_H) + (action === 'rowTall' ? 16 : -16));
+        renderSheet(); selectSheetCell(selR, selC, false); scheduleSave();
+        break;
       case 'addRow':
+        shiftSheetSizes('row', selR, 1);
         sheetStructuralChange(() => sheet.rows.splice(selR + 1, 0, Array(sheet.cols).fill('')));
         selectSheetCell(selR + 1, selC);
         break;
       case 'addCol':
+        shiftSheetSizes('col', selC, 1);
         sheetStructuralChange(() => sheet.rows.forEach((r) => r.splice(selC + 1, 0, '')));
         selectSheetCell(selR, selC + 1);
         break;
       case 'delRow':
         if (sheet.rows.length <= 1) { showToast('最後の1行は削除できません'); break; }
+        shiftSheetSizes('row', selR, -1);
         sheetStructuralChange(() => sheet.rows.splice(selR, 1));
         break;
       case 'delCol':
         if (sheet.cols <= 1) { showToast('最後の1列は削除できません'); break; }
+        shiftSheetSizes('col', selC, -1);
         sheetStructuralChange(() => sheet.rows.forEach((r) => r.splice(selC, 1)));
         break;
       case 'sortAsc': case 'sortDesc': {
@@ -1602,6 +1655,48 @@
     } else if (!td) {
       pendingSheetTap = null;
     }
+  });
+  // 列見出し右端／行見出し下端のドラッグでセルサイズ変更
+  let sheetSizeDrag = null;
+  tableView.addEventListener('pointerdown', (e) => {
+    if (!sheet) return;
+    const colHead = e.target.closest('thead th[data-col]');
+    if (colHead) {
+      const rect = colHead.getBoundingClientRect();
+      if (rect.right - e.clientX <= 10) {
+        sheetSizeDrag = { kind: 'col', index: Number(colHead.dataset.col), start: e.clientX, size: sheetColWidth(Number(colHead.dataset.col)) };
+        e.preventDefault();
+        return;
+      }
+    }
+    const rowHead = e.target.closest('th[data-row]');
+    if (rowHead) {
+      const rect = rowHead.getBoundingClientRect();
+      if (rect.bottom - e.clientY <= 10) {
+        const r = Number(rowHead.dataset.row);
+        sheetSizeDrag = { kind: 'row', index: r, start: e.clientY, size: sheetRowHeight(r) || rect.height };
+        e.preventDefault();
+      }
+    }
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (!sheetSizeDrag) return;
+    if (sheetSizeDrag.kind === 'col') {
+      const w = sheetSizeDrag.size + (e.clientX - sheetSizeDrag.start);
+      setSheetColWidth(sheetSizeDrag.index, w);
+      const col = sheetTable.querySelector(`col[data-col="${sheetSizeDrag.index}"]`);
+      if (col) col.style.width = sheetColWidth(sheetSizeDrag.index) + 'px';
+    } else {
+      const h = sheetSizeDrag.size + (e.clientY - sheetSizeDrag.start);
+      setSheetRowHeight(sheetSizeDrag.index, h);
+      const th = sheetTable.querySelector(`th[data-row="${sheetSizeDrag.index}"]`);
+      if (th && th.parentElement) th.parentElement.style.height = sheetRowHeight(sheetSizeDrag.index) + 'px';
+    }
+  });
+  window.addEventListener('pointerup', () => {
+    if (!sheetSizeDrag) return;
+    sheetSizeDrag = null;
+    scheduleSave();
   });
   tableView.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-sheet-action]');
@@ -3916,7 +4011,7 @@
   });
 
   // ツールバー表示（既定は非表示。メニューバーで足りるため）
-  let isToolbarVisible = localStorage.getItem('jota_pwa_toolbar') === '1';
+  let isToolbarVisible = localStorage.getItem('jota_pwa_toolbar') !== '0';
   function applyToolbarVisibility() {
     document.getElementById('app').classList.toggle('toolbar-hidden', !isToolbarVisible);
   }
