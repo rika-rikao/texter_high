@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17c';
+  const APP_VERSION = '2026-12-17d';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -1618,13 +1618,13 @@
   }
   const SHEET_DEFAULT_COL_W = 92;
   const SHEET_DEFAULT_ROW_H = 38;
-  function sheetColWidth(c) {
-    const tab = getActiveTab();
+  function sheetColWidth(c, tabOverride) {
+    const tab = tabOverride || getActiveTab();
     const w = tab && tab.sheetColWidths ? tab.sheetColWidths[c] : null;
     return Math.max(40, Math.min(360, w || SHEET_DEFAULT_COL_W));
   }
-  function sheetRowHeight(r) {
-    const tab = getActiveTab();
+  function sheetRowHeight(r, tabOverride) {
+    const tab = tabOverride || getActiveTab();
     const h = tab && tab.sheetRowHeights ? tab.sheetRowHeights[r] : null;
     return h ? Math.max(24, Math.min(240, h)) : null;
   }
@@ -4589,6 +4589,8 @@
     { ext: 'yaml', label: 'YAML' },
     { ext: 'xml', label: 'XML' },
     { ext: 'csv', label: 'CSV' },
+    { ext: 'tsv', label: 'TSV' },
+    { ext: 'xlsx', label: 'Excel' },
     { ext: 'java', label: 'Java' },
     { ext: 'c', label: 'C / C++' },
     { ext: 'go', label: 'Go' },
@@ -4663,6 +4665,10 @@
       if (commaCounts[0] >= 2 && commaCounts.every((c) => c === commaCounts[0])) {
         addScore('csv', 60);
       }
+      const tabCounts = lines.map((l) => (l.match(/\t/g) || []).length);
+      if (tabCounts[0] >= 1 && tabCounts.every((c) => c === tabCounts[0])) {
+        addScore('tsv', 60);
+      }
     }
 
     const sorted = Object.entries(scores).sort((a, b) => b[1] - a[1]);
@@ -4687,6 +4693,13 @@
   function suggestFilenameForTab(tab) {
     const content = tab.id === activeTabId ? editor.value : tab.content;
     const detected = detectLanguageAndExt(content);
+    // 表らしい内容・タブでは xlsx も推定候補に入れる（保存でそのまま出力できる）
+    const sheetLike = detected.ext === 'csv' || detected.ext === 'tsv' ||
+      !!sheetDelimiterForTab(tab) || tab.viewMode === 'table';
+    if (sheetLike && !detected.candidates.includes('xlsx')) {
+      detected.candidates = [detected.candidates[0], 'xlsx',
+        ...detected.candidates.slice(1)].slice(0, 8);
+    }
     if (tab.fileName) {
       const ext = (tab.fileName.match(/\.([^.]+)$/) || [])[1];
       if (ext && !detected.candidates.includes(ext.toLowerCase())) {
@@ -4863,7 +4876,7 @@
     const cols = Math.max(1, ...rows.map((r) => r.length));
     let colsXml = '<cols>';
     for (let c = 0; c < cols; c++) {
-      const w = Math.max(4, Math.round((sheetColWidth(c) / 7.5) * 100) / 100);
+      const w = Math.max(4, Math.round((sheetColWidth(c, tab) / 7.5) * 100) / 100);
       colsXml += `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`;
     }
     colsXml += '</cols>';
@@ -4882,7 +4895,7 @@
     const numRe = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/;
     let rowsXml = '';
     rows.forEach((row, r) => {
-      const rh = sheetRowHeight(r);
+      const rh = sheetRowHeight(r, tab);
       let cells = '';
       row.forEach((raw, c) => {
         const value = raw ?? '';
@@ -4915,19 +4928,14 @@
       viewXml +
       `<sheetFormatPr defaultRowHeight="15"/>${colsXml}<sheetData>${rowsXml}</sheetData></worksheet>`;
   }
-  async function exportSheetXlsx() {
-    const tab = getActiveTab();
-    if (!tab) return;
-    // 編集中の内容を先に確定してから出す
-    if (sheetFormulaEdit) commitFormulaEdit(false);
-    const inline = sheetTable.querySelector('.sheet-cell-input');
-    if (inline) inline.blur();
+  async function buildXlsxBlob(tab, contentText) {
     let rows;
-    if (sheet && sheet.tabId === tab.id) {
+    if (sheet && sheet.tabId === tab.id && contentText === undefined) {
       rows = sheet.rows;
     } else {
-      const delim = sheetDelimiterForTab(tab) || guessDelimiter(editor.value);
-      rows = parseDelimited(editor.value, delim).rows;
+      const text = contentText !== undefined ? contentText : editor.value;
+      const delim = sheetDelimiterForTab(tab) || guessDelimiter(text);
+      rows = parseDelimited(text, delim).rows;
       const cols = Math.max(1, ...rows.map((r) => r.length));
       rows.forEach((r) => { while (r.length < cols) r.push(''); });
     }
@@ -4979,10 +4987,21 @@
       { name: 'xl/worksheets/sheet1.xml', content: buildXlsxSheetXml(rows, tab) }
     ];
     const blob = await createZipBlob(files);
-    const xlsxBlob = new Blob([blob],
+    return new Blob([blob],
       { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    triggerDownload(xlsxBlob, baseName + '.xlsx');
-    showToast(`「${baseName}.xlsx」を出力しました`);
+  }
+  async function exportSheetXlsx(filenameOverride) {
+    const tab = getActiveTab();
+    if (!tab) return;
+    // 編集中の内容を先に確定してから出す
+    if (sheetFormulaEdit) commitFormulaEdit(false);
+    const inline = sheetTable.querySelector('.sheet-cell-input');
+    if (inline) inline.blur();
+    const baseName = (tab.fileName || tab.title || 'sheet')
+      .replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_') || 'sheet';
+    const fname = filenameOverride || (baseName + '.xlsx');
+    triggerDownload(await buildXlsxBlob(tab), fname);
+    showToast(`「${fname}」を出力しました`);
   }
 
 
@@ -5726,9 +5745,15 @@
   modeSingle.addEventListener('click', () => setSaveModalMode('single'));
   modeZip.addEventListener('click', () => setSaveModalMode('zip'));
 
-  btnDownloadSingle.addEventListener('click', () => {
+  btnDownloadSingle.addEventListener('click', async () => {
     const fname = singleFilename.value.trim() || 'untitled.txt';
     const tab = getActiveTab();
+    if (/\.xlsx$/i.test(fname)) {
+      // xlsxは別形式での出力。タブのファイル名や未保存状態は変えない
+      await exportSheetXlsx(fname);
+      saveModal.classList.add('hidden');
+      return;
+    }
     const blob = new Blob([encodeTabBytes(tab, editor.value)], { type: 'text/plain;charset=utf-8' });
     triggerDownload(blob, fname);
     markTabSaved(tab, fname);
@@ -5775,9 +5800,16 @@
     let zname = zipFilename.value.trim() || 'workspace.zip';
     if (!zname.toLowerCase().endsWith('.zip')) zname += '.zip';
 
+    for (const f of files) {
+      if (/\.xlsx$/i.test(f.name)) {
+        const blob = await buildXlsxBlob(f.tab,
+          f.tab.id === activeTabId ? undefined : f.content);
+        f.contentBytes = new Uint8Array(await blob.arrayBuffer());
+      }
+    }
     const zipBlob = await createZipBlob(files);
     triggerDownload(zipBlob, zname);
-    files.forEach((f) => markTabSaved(f.tab, f.name));
+    files.forEach((f) => { if (!/\.xlsx$/i.test(f.name)) markTabSaved(f.tab, f.name); });
     saveModal.classList.add('hidden');
     showToast(`「${zname}」に${files.length}件を保存しました`);
   });
