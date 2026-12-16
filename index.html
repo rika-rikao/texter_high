@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>CliPage</title>
-  <link rel="manifest" href="./manifest.json?v=20261216p" />
+  <link rel="manifest" href="./manifest.json?v=20261216q" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261216p" />
+  <link rel="stylesheet" href="./style.css?v=20261216q" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -110,10 +110,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-16p）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-16q）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16p</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-16q</span>
     </nav>
 
     <!-- タブバー -->
@@ -173,6 +173,7 @@
         <button type="button" class="sheet-btn" data-sheet-action="colWide" title="選択列を広く">幅＋</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowShort" title="選択行を低く">高−</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowTall" title="選択行を高く">高＋</button>
+        <button type="button" class="sheet-btn" id="sheetSegFilterBtn" data-sheet-action="segFilter" title="範囲ごとに別条件で絞り込む（行／列）">範囲フィルタ</button>
         <button type="button" class="sheet-btn" id="sheetFilterBtn" data-sheet-action="filter" title="列ごとの絞り込み">フィルタ</button>
         <button type="button" class="sheet-btn" id="sheetFreezeBtn" data-sheet-action="freeze" title="選択セルの上と左を固定／解除">枠固定</button>
         <span id="sheetInfo" class="sheet-info"></span>
@@ -228,6 +229,33 @@
 
 
   <div id="dropOverlay" class="drop-overlay hidden">ファイル／ZIPをドロップして開く</div>
+  <div id="segFilterModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-content seg-filter-modal">
+      <div class="modal-header"><h2>範囲フィルタ</h2></div>
+      <div class="modal-body">
+      <p class="save-note">範囲ごとに別々の条件で絞り込めます。例：A〜C列は3行目を見出しに、D〜F列は6行目を見出しに。列を絞る場合は指定行の値で列を隠します。条件は部分一致、&gt;=80 のような比較も可。</p>
+      <div class="seg-filter-form">
+        <label>種類
+          <select id="segAxis">
+            <option value="row">行を絞る（指定行が見出し）</option>
+            <option value="col">列を絞る（指定列が見出し）</option>
+          </select>
+        </label>
+        <label><span id="segHeaderLabel">見出し行</span><input id="segHeader" type="number" min="1" value="1" /></label>
+        <label><span id="segFromLabel">開始列（A形式）</span><input id="segFrom" type="text" value="A" /></label>
+        <label><span id="segToLabel">終了列（A形式）</span><input id="segTo" type="text" value="C" /></label>
+      </div>
+      <button type="button" class="sheet-btn" id="segBuildBtn">条件欄を作る</button>
+      <div id="segCriteria" class="seg-criteria"></div>
+      <div class="modal-actions">
+        <button type="button" class="sheet-btn" id="segAddBtn">この範囲で追加</button>
+        <button type="button" class="sheet-btn" id="segCloseBtn">閉じる</button>
+      </div>
+      <h3>適用中の範囲</h3>
+      <div id="segList" class="seg-list"></div>
+      </div>
+    </div>
+  </div>
   <div id="toast" class="toast hidden" role="status"></div>
   <input id="fileOpenInput" type="file" multiple hidden
     accept=".txt,.md,.markdown,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.html,.htm,.css,.scss,.py,.rb,.php,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.swift,.kt,.sh,.bash,.zsh,.xml,.yaml,.yml,.toml,.ini,.cfg,.csv,.tsv,.sql,.log,.zip,text/*,application/zip" />
@@ -420,7 +448,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16p</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-16q</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -430,6 +458,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261216p"></script>
+  <script src="./app.js?v=20261216q"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-16p';
+  const APP_VERSION = '2026-12-16q';
   const MAX_HISTORY = 100;
   const DB_NAME = 'JotaPWAEditorDB';
   const DB_VERSION = 3;
@@ -1933,8 +1933,10 @@
   }
   // フィルタで隠れる行か。枠固定した行と、見出し行（チェック時）は常時表示する
   function sheetRowHidden(r) {
-    if (!sheet || !sheetFilterOn()) return false;
+    if (!sheet) return false;
     if (r < sheetFreeze().rows) return false;
+    if (sheetRowHiddenBySegments(r)) return true;
+    if (!sheetFilterOn()) return false;
     if (r === 0 && sheetHeaderFixed && sheetHeaderFixed.checked) return false;
     return Object.entries(sheetFilters()).some(([c, q]) =>
       q && !String(sheetDisplayValue(r, Number(c))).toLowerCase().includes(String(q).toLowerCase()));
@@ -1954,7 +1956,10 @@
     let r = sheet.selR + dr;
     while (r >= 0 && r < sheet.rows.length && sheetRowHidden(r)) r += dr > 0 ? 1 : -1;
     if (r < 0 || r >= sheet.rows.length) r = sheet.selR;
-    selectSheetCell(r, sheet.selC + dc);
+    let c = sheet.selC + dc;
+    while (c >= 0 && c < sheet.cols && sheetColHidden(c)) c += dc > 0 ? 1 : -1;
+    if (c < 0 || c >= sheet.cols) c = sheet.selC;
+    selectSheetCell(r, c);
   }
   // 行・列の挿入／削除に合わせてフィルタ列と枠固定をずらす
   // delta=+1 は at の次へ挿入、-1 は at を削除（shiftSheetSizes と同じ約束）
@@ -1970,6 +1975,25 @@
       });
       tab.sheetFilters = next;
     }
+    if (tab.sheetFilterSegments) {
+      tab.sheetFilterSegments.forEach((seg) => {
+        const shiftIdx = (i) => (delta < 0 && i === at) ? i : (i > at ? i + delta : i);
+        if ((kind === 'row' && seg.axis === 'row') || (kind === 'col' && seg.axis === 'col')) {
+          seg.header = shiftIdx(seg.header);
+        }
+        if ((kind === 'col' && seg.axis === 'row') || (kind === 'row' && seg.axis === 'col')) {
+          seg.from = shiftIdx(seg.from);
+          seg.to = Math.max(seg.from, shiftIdx(seg.to));
+          const next = {};
+          Object.entries(seg.criteria || {}).forEach(([k, v]) => {
+            const i = Number(k);
+            if (delta < 0 && i === at) return;
+            next[i > at ? i + delta : i] = v;
+          });
+          seg.criteria = next;
+        }
+      });
+    }
     if (tab.sheetFreeze) {
       const key = kind === 'col' ? 'cols' : 'rows';
       if (delta > 0 && at + 1 < tab.sheetFreeze[key]) tab.sheetFreeze[key]++;
@@ -1977,14 +2001,176 @@
     }
   }
 
+  // 範囲フィルタ：範囲ごとに別条件。axis=row は見出し行より下の行を、
+  // axis=col は見出し列より右の列を隠す（列フィルタは他ソフトにない形）
+  function sheetFilterSegments() {
+    const tab = getActiveTab();
+    return (tab && tab.sheetFilterSegments) || [];
+  }
+  function segCriteriaMatch(value, q) {
+    const query = String(q).trim();
+    if (!query) return true;
+    if (/^(>=|<=|<>|!=|=|>|<)/.test(query)) return matchSheetCriteria(value, query);
+    return String(value).toLowerCase().includes(query.toLowerCase());
+  }
+  function sheetRowHiddenBySegments(r) {
+    return sheetFilterSegments().some((seg) => {
+      if (seg.axis !== 'row' || r <= seg.header) return false;
+      return Object.entries(seg.criteria || {}).some(([c, q]) =>
+        q && !segCriteriaMatch(sheetDisplayValue(r, Number(c)), q));
+    });
+  }
+  function sheetColHidden(c) {
+    if (!sheet) return false;
+    if (c < sheetFreeze().cols) return false;
+    return sheetFilterSegments().some((seg) => {
+      if (seg.axis !== 'col' || c <= seg.header) return false;
+      return Object.entries(seg.criteria || {}).some(([r, q]) =>
+        q && !segCriteriaMatch(sheetDisplayValue(Number(r), c), q));
+    });
+  }
+  function nearestVisibleSheetCol(c) {
+    if (!sheet) return c;
+    c = Math.max(0, Math.min(sheet.cols - 1, c));
+    if (!sheetColHidden(c)) return c;
+    for (let d = c + 1; d < sheet.cols; d++) if (!sheetColHidden(d)) return d;
+    for (let u = c - 1; u >= 0; u--) if (!sheetColHidden(u)) return u;
+    return c;
+  }
+  function parseSegLine(text, axis) {
+    const t = String(text).trim();
+    if (/^[0-9]+$/.test(t)) return Number(t) - 1;
+    if (/^[A-Za-z]+$/.test(t)) {
+      let n = 0;
+      for (const ch of t.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+      return n - 1;
+    }
+    return axis === 'row' ? 0 : 0;
+  }
+  function segSummary(seg) {
+    const crit = Object.entries(seg.criteria || {}).filter(([, q]) => q)
+      .map(([i, q]) => `${seg.axis === 'row' ? colName(Number(i)) : (Number(i) + 1) + '行'}:${q}`).join(' ');
+    if (seg.axis === 'row') {
+      return `${colName(seg.from)}〜${colName(seg.to)}列／見出し${seg.header + 1}行目以下 ${crit}`;
+    }
+    return `${seg.from + 1}〜${seg.to + 1}行／見出し${colName(seg.header)}列より右 ${crit}`;
+  }
+  function renderSegList() {
+    const list = document.getElementById('segList');
+    const segs = sheetFilterSegments();
+    list.innerHTML = segs.length ? '' : '<div>まだありません</div>';
+    segs.forEach((seg, idx) => {
+      const item = document.createElement('div');
+      item.className = 'seg-list-item';
+      const span = document.createElement('span');
+      span.textContent = segSummary(seg);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sheet-btn';
+      btn.textContent = '削除';
+      btn.addEventListener('click', () => {
+        const tab = getActiveTab();
+        tab.sheetFilterSegments.splice(idx, 1);
+        renderSegList();
+        renderSheet();
+        scheduleSave();
+      });
+      item.append(span, btn);
+      list.appendChild(item);
+    });
+  }
+  function buildSegCriteria() {
+    const axis = document.getElementById('segAxis').value;
+    const header = Math.max(0, Number(document.getElementById('segHeader').value || 1) - 1);
+    let from = parseSegLine(document.getElementById('segFrom').value, axis);
+    let to = parseSegLine(document.getElementById('segTo').value, axis);
+    if (to < from) [from, to] = [to, from];
+    const wrap = document.getElementById('segCriteria');
+    wrap.innerHTML = '';
+    const limit = axis === 'row' ? sheet.cols : sheet.rows.length;
+    to = Math.min(to, limit - 1);
+    for (let i = from; i <= to; i++) {
+      const label = document.createElement('label');
+      const headVal = axis === 'row' ? sheetDisplayValue(header, i) : sheetDisplayValue(i, header);
+      const name = axis === 'row' ? `${colName(i)}列（${headVal || '見出しなし'}）` : `${i + 1}行（${headVal || '見出しなし'}）`;
+      const span = document.createElement('span');
+      span.textContent = name;
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.dataset.segIndex = i;
+      input.placeholder = '部分一致 / >=80';
+      label.append(span, input);
+      wrap.appendChild(label);
+    }
+    return { axis, header, from, to };
+  }
+  function openSegFilter() {
+    if (!sheet) return;
+    document.getElementById('segHeader').value = sheet.selR + 1;
+    document.getElementById('segFrom').value = 'A';
+    document.getElementById('segTo').value = colName(sheet.cols - 1);
+    document.getElementById('segAxis').value = 'row';
+    updateSegLabels();
+    buildSegCriteria();
+    renderSegList();
+    document.getElementById('segFilterModal').classList.remove('hidden');
+  }
+  function updateSegLabels() {
+    const axis = document.getElementById('segAxis').value;
+    document.getElementById('segHeaderLabel').textContent = axis === 'row' ? '見出し行' : '見出し列（1=A）';
+    document.getElementById('segFromLabel').textContent = axis === 'row' ? '開始列（A形式）' : '開始行';
+    document.getElementById('segToLabel').textContent = axis === 'row' ? '終了列（A形式）' : '終了行';
+  }
+  document.getElementById('segAxis').addEventListener('change', () => {
+    updateSegLabels();
+    if (sheet) {
+      const axis = document.getElementById('segAxis').value;
+      document.getElementById('segHeader').value = axis === 'row' ? sheet.selR + 1 : sheet.selC + 1;
+      document.getElementById('segFrom').value = axis === 'row' ? 'A' : '1';
+      document.getElementById('segTo').value = axis === 'row' ? colName(sheet.cols - 1) : String(sheet.rows.length);
+      buildSegCriteria();
+    }
+  });
+  document.getElementById('segBuildBtn').addEventListener('click', buildSegCriteria);
+  document.getElementById('segCloseBtn').addEventListener('click', () => {
+    document.getElementById('segFilterModal').classList.add('hidden');
+  });
+  document.getElementById('segAddBtn').addEventListener('click', () => {
+    const base = buildSegCriteriaKeepValues();
+    const criteria = {};
+    document.querySelectorAll('#segCriteria input').forEach((input) => {
+      if (input.value.trim()) criteria[input.dataset.segIndex] = input.value.trim();
+    });
+    if (!Object.keys(criteria).length) {
+      showToast('条件を1つ以上入れてください');
+      return;
+    }
+    const tab = getActiveTab();
+    tab.sheetFilterSegments = tab.sheetFilterSegments || [];
+    tab.sheetFilterSegments.push({ ...base, criteria });
+    renderSegList();
+    renderSheet();
+    scheduleSave();
+    showToast('範囲フィルタを追加しました');
+  });
+  function buildSegCriteriaKeepValues() {
+    const axis = document.getElementById('segAxis').value;
+    const header = Math.max(0, Number(document.getElementById('segHeader').value || 1) - 1);
+    let from = parseSegLine(document.getElementById('segFrom').value, axis);
+    let to = parseSegLine(document.getElementById('segTo').value, axis);
+    if (to < from) [from, to] = [to, from];
+    return { axis, header, from, to };
+  }
+
   function renderSheet() {
     if (!sheet) return;
     // フィルタで選択行が隠れたら、表示行へ寄せてから描く
     sheet.selR = nearestVisibleSheetRow(sheet.selR);
+    sheet.selC = nearestVisibleSheetCol(sheet.selC);
     const renderRows = Math.min(sheet.rows.length, SHEET_MAX_RENDER_ROWS);
     const renderCols = Math.min(sheet.cols, SHEET_MAX_RENDER_COLS);
     let html = '<colgroup><col style="width:42px" />';
-    for (let c = 0; c < renderCols; c++) html += `<col data-col="${c}" style="width:${sheetColWidth(c)}px" />`;
+    for (let c = 0; c < renderCols; c++) { if (sheetColHidden(c)) continue; html += `<col data-col="${c}" style="width:${sheetColWidth(c)}px" />`; }
     const freeze = sheetFreeze();
     const colLeft = [42];
     for (let c = 0; c < renderCols; c++) colLeft.push(colLeft[c] + sheetColWidth(c));
@@ -1992,6 +2178,7 @@
     for (let r = 0; r < renderRows; r++) rowTop.push(rowTop[r] + (sheetRowHeight(r) || SHEET_DEFAULT_ROW_H));
     html += '</colgroup><thead><tr><th class="sheet-corner"></th>';
     for (let c = 0; c < renderCols; c++) {
+      if (sheetColHidden(c)) continue;
       const frozen = c < freeze.cols;
       html += `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}${frozen ? ' sheet-frozen-head' : ''}"${frozen ? ` style="left:${colLeft[c]}px"` : ''}>${colName(c)}</th>`;
     }
@@ -2001,6 +2188,7 @@
     if (filterOn) {
       html += '<tr class="sheet-filter-row"><th class="sheet-corner"></th>';
       for (let c = 0; c < renderCols; c++) {
+        if (sheetColHidden(c)) continue;
         html += `<th><input class="sheet-filter-input" data-filter-col="${c}" value="${escapeHtml(filters[c] || '')}" placeholder="絞込" /></th>`;
       }
       html += '</tr>';
@@ -2012,6 +2200,7 @@
       if (sheetRowHidden(r)) continue;
       html += `<tr${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}${frozenRow ? ' sheet-frozen-head' : ''}" data-row="${r}"${frozenRow ? ` style="top:${rowTop[r]}px"` : ''}>${r + 1}</th>`;
       for (let c = 0; c < renderCols; c++) {
+        if (sheetColHidden(c)) continue;
         const v = sheetDisplayValue(r, c);
         const num = String(v).trim() !== '' && Number.isFinite(Number(String(v).replace(/,/g, '')));
         const frozenCol = c < freeze.cols;
@@ -2032,6 +2221,8 @@
     applySheetZoom();
     const capped = sheet.rows.length > renderRows || sheet.cols > renderCols;
     sheetInfo.textContent = `${sheet.rows.length}行×${sheet.cols}列${sheet.delim === '\t' ? ' TSV' : ' CSV'}${capped ? `（表示は${renderRows}行×${renderCols}列まで）` : ''}`;
+    const sgb = document.getElementById('sheetSegFilterBtn');
+    if (sgb) sgb.classList.toggle('active', sheetFilterSegments().length > 0);
     const flb = document.getElementById('sheetFilterBtn');
     if (flb) flb.classList.toggle('active', filterOn);
     const fb = document.getElementById('sheetFreezeBtn');
@@ -2048,7 +2239,7 @@
   function selectSheetCell(r, c, scroll = true) {
     if (!sheet) return;
     sheet.selR = nearestVisibleSheetRow(r);
-    sheet.selC = Math.max(0, Math.min(sheet.cols - 1, c));
+    sheet.selC = nearestVisibleSheetCol(c);
     sheetTable.querySelectorAll('.sheet-selected').forEach((el) => el.classList.remove('sheet-selected'));
     sheetTable.querySelectorAll('.sheet-head-active').forEach((el) => el.classList.remove('sheet-head-active'));
     const td = sheetTable.querySelector(`td[data-r="${sheet.selR}"][data-c="${sheet.selC}"]`);
@@ -2177,6 +2368,7 @@
     const { selR, selC } = sheet;
     switch (action) {
       case 'textView': setTableView(false); break;
+      case 'segFilter': openSegFilter(); break;
       case 'filter': {
         const tab = getActiveTab();
         tab.sheetFilterOn = !tab.sheetFilterOn;
@@ -2258,6 +2450,79 @@
       }
     }
   }
+  // 関数入力中のセル参照ピック：= の後でセルをタップ／ドラッグすると参照（範囲）が入る
+  let formulaPick = null;
+  function formulaEditingInput() {
+    const active = document.activeElement;
+    if (!active) return null;
+    if (active.classList && active.classList.contains('sheet-cell-input')) return active;
+    if (active === sheetFormulaInput) return active;
+    return null;
+  }
+  function formulaPickContext(input) {
+    const value = input.value;
+    if (!value.startsWith('=')) return null;
+    const caret = input.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    // 直前が演算子・開き括弧・カンマ等なら新規参照を挿入
+    if (/[=+\-*\/%<>,;:(\s]$/.test(before)) return { start: caret, end: caret };
+    // 直前がセル参照なら、その参照を置き換える
+    const m = before.match(/\$?[A-Za-z]+\$?[0-9]+(?::\$?[A-Za-z]+\$?[0-9]+)?$/);
+    if (m) return { start: caret - m[0].length, end: caret };
+    return null;
+  }
+  function applyFormulaPick(r, c) {
+    if (!formulaPick) return;
+    const { input, anchorR, anchorC } = formulaPick;
+    const ref = (r === anchorR && c === anchorC)
+      ? colName(anchorC) + (anchorR + 1)
+      : colName(Math.min(anchorC, c)) + (Math.min(anchorR, r) + 1) + ':' +
+        colName(Math.max(anchorC, c)) + (Math.max(anchorR, r) + 1);
+    const value = input.value;
+    input.value = value.slice(0, formulaPick.start) + ref + value.slice(formulaPick.end);
+    formulaPick.end = formulaPick.start + ref.length;
+    input.setSelectionRange(formulaPick.end, formulaPick.end);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    sheetTable.querySelectorAll('.sheet-picked').forEach((el) => el.classList.remove('sheet-picked'));
+    for (let rr = Math.min(anchorR, r); rr <= Math.max(anchorR, r); rr++) {
+      for (let cc = Math.min(anchorC, c); cc <= Math.max(anchorC, c); cc++) {
+        const td = sheetTable.querySelector(`td[data-r="${rr}"][data-c="${cc}"]`);
+        if (td) td.classList.add('sheet-picked');
+      }
+    }
+  }
+  tableView.addEventListener('pointerdown', (e) => {
+    if (!sheet) return;
+    const td = e.target.closest('td[data-r]');
+    if (!td) return;
+    const input = formulaEditingInput();
+    if (!input) return;
+    const r = Number(td.dataset.r);
+    const c = Number(td.dataset.c);
+    if (input.classList.contains('sheet-cell-input') && r === sheet.selR && c === sheet.selC) return;
+    const ctx = formulaPickContext(input);
+    if (!ctx) return;
+    e.preventDefault();
+    e.stopPropagation();
+    formulaPick = { input, start: ctx.start, end: ctx.end, anchorR: r, anchorC: c, dragging: true };
+    applyFormulaPick(r, c);
+    input.focus();
+    input.setSelectionRange(formulaPick.end, formulaPick.end);
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (!formulaPick || !formulaPick.dragging) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const td = el && el.closest ? el.closest('td[data-r]') : null;
+    if (td) applyFormulaPick(Number(td.dataset.r), Number(td.dataset.c));
+  });
+  window.addEventListener('pointerup', () => {
+    if (!formulaPick) return;
+    formulaPick.dragging = false;
+    const input = formulaPick.input;
+    input.focus();
+    input.setSelectionRange(formulaPick.end, formulaPick.end);
+  });
+
   // 表UIのイベント（要素は静的なので一度だけ登録）
   tableView.addEventListener('pointerdown', (e) => {
     const td = e.target.closest('td[data-r]');
@@ -2315,6 +2580,8 @@
     if (btn) { handleSheetAction(btn.dataset.sheetAction); return; }
     const td = e.target.closest('td[data-r]');
     if (td) {
+      if (formulaPick && formulaPick.input && document.activeElement === formulaPick.input &&
+          formulaPickContext(formulaPick.input)) return; // 参照ピック直後のクリック
       if (td.querySelector('.sheet-cell-input')) return; // 編集中セルのカーソル移動
       // シングルタップでそのまま編集に入る
       selectSheetCell(Number(td.dataset.r), Number(td.dataset.c), false);
