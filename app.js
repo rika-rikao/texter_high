@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17d';
+  const APP_VERSION = '2026-12-17f';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -1667,7 +1667,9 @@
     const raw = sheetCellRaw(r, c);
     if (!isSheetFormulaText(raw)) return raw;
     try {
-      const v = evalSheetFormula(raw.slice(1), seen || new Set([r + ',' + c]));
+      const v = evalSheetFormula(raw.slice(1),
+        seen || new Set([(sheet ? sheet.tabId : '') + ':' + r + ',' + c]));
+      if (v && v.__array) return formatSheetNumber(v.__array[0] ? v.__array[0][0] : '');
       return formatSheetNumber(v);
     } catch (e) {
       return e && e.message === 'circular' ? '#循環' : '#ERR';
@@ -1687,7 +1689,7 @@
   function sheetNumericValue(r, c, seen) {
     const raw = sheetCellRaw(r, c);
     if (isSheetFormulaText(raw)) {
-      const key = r + ',' + c;
+      const key = (sheet ? sheet.tabId : '') + ':' + r + ',' + c;
       if (seen.has(key)) throw new Error('circular');
       seen.add(key);
       const v = evalSheetFormula(raw.slice(1), seen);
@@ -1700,7 +1702,7 @@
   function sheetValue(r, c, seen) {
     const raw = sheetCellRaw(r, c);
     if (isSheetFormulaText(raw)) {
-      const key = r + ',' + c;
+      const key = (sheet ? sheet.tabId : '') + ':' + r + ',' + c;
       if (seen.has(key)) throw new Error('circular');
       seen.add(key);
       const v = evalSheetFormula(raw.slice(1), seen);
@@ -1735,6 +1737,45 @@
     const re = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
     return re.test(value);
   }
+  // 他タブ参照：'タブ名'!A1 / タブ名!A1:B3。タブ名はタイトルかファイル名（拡張子なしでも可）
+  function resolveTabBySheetName(name) {
+    const target = String(name).trim();
+    return tabs.find((t) => t.title === target) ||
+      tabs.find((t) => t.fileName === target) ||
+      tabs.find((t) => (t.fileName || '').replace(/\.[^.]+$/, '') === target) ||
+      null;
+  }
+  function sheetRowsForTab(tab) {
+    if (sheet && sheet.tabId === tab.id) return sheet.rows;
+    const text = tab.id === activeTabId ? editor.value : tab.content;
+    const delim = sheetDelimiterForTab(tab) || guessDelimiter(text);
+    const { rows } = parseDelimited(text, delim);
+    const cols = Math.max(1, ...rows.map((r) => r.length));
+    rows.forEach((r) => { while (r.length < cols) r.push(''); });
+    return rows;
+  }
+  function valueInOtherTab(tab, r, c, seen) {
+    const rows = sheetRowsForTab(tab);
+    const raw = (rows[r] && rows[r][c]) ?? '';
+    if (!isSheetFormulaText(raw)) {
+      const n = Number(String(raw).replace(/,/g, ''));
+      return String(raw).trim() !== '' && Number.isFinite(n) ? n : raw;
+    }
+    const key = tab.id + ':' + r + ',' + c;
+    if (seen.has(key)) throw new Error('circular');
+    seen.add(key);
+    const prevSheet = sheet;
+    sheet = { tabId: tab.id, delim: sheetDelimiterForTab(tab) || ',', rows,
+      cols: Math.max(1, ...rows.map((row) => row.length)),
+      selR: 0, selC: 0, trailingNewline: false };
+    try {
+      const v = evalSheetFormula(raw.slice(1), seen);
+      return v && v.__array ? (v.__array[0] ? v.__array[0][0] : '') : v;
+    } finally {
+      sheet = prevSheet;
+      seen.delete(key);
+    }
+  }
   function evalSheetFormula(src, seen) {
     let i = 0;
     const peek = () => src[i];
@@ -1744,16 +1785,13 @@
       const n = Number(String(v).replace(/,/g, ''));
       return Number.isFinite(n) ? n : 0;
     };
-    function parseComparison() {
-      const left = parseExpr();
-      skip();
-      const m = src.slice(i).match(/^(>=|<=|<>|!=|=|>|<)/);
-      if (!m) return left;
-      i += m[0].length;
-      const right = parseExpr();
+    const truthy = (v) => typeof v === 'number' ? v !== 0
+      : String(v).toUpperCase() === 'TRUE';
+    const text = (v) => typeof v === 'number' ? formatSheetNumber(v) : String(v ?? '');
+    function compareValues(left, op, right) {
       const a = (typeof left === 'number' || typeof right === 'number') ? num(left) : String(left);
       const b = (typeof left === 'number' || typeof right === 'number') ? num(right) : String(right);
-      switch (m[1]) {
+      switch (op) {
         case '=': return a === b ? 1 : 0;
         case '<>': case '!=': return a !== b ? 1 : 0;
         case '>': return a > b ? 1 : 0;
@@ -1761,6 +1799,22 @@
         case '>=': return a >= b ? 1 : 0;
         case '<=': return a <= b ? 1 : 0;
         default: return 0;
+      }
+    }
+    function parseComparison() {
+      const left = parseConcat();
+      skip();
+      const m = src.slice(i).match(/^(>=|<=|<>|!=|=|>|<)/);
+      if (!m) return left;
+      i += m[0].length;
+      return compareValues(left, m[1], parseConcat());
+    }
+    function parseConcat() {
+      let v = parseExpr();
+      for (;;) {
+        skip();
+        if (peek() === '&') { i++; v = text(v) + text(parseExpr()); }
+        else return v;
       }
     }
     function parseExpr() {
@@ -1773,17 +1827,28 @@
       }
     }
     function parseTerm() {
+      let v = parsePower();
+      for (;;) {
+        skip();
+        if (peek() === '*') { i++; v = num(v) * num(parsePower()); }
+        else if (peek() === '/') {
+          i++;
+          const d = num(parsePower());
+          if (d === 0) throw new Error('div0');
+          v = num(v) / d;
+        } else return v;
+      }
+    }
+    function parsePower() {
       let v = parseFactor();
       for (;;) {
         skip();
-        if (peek() === '*') { i++; v = num(v) * num(parseFactor()); }
-        else if (peek() === '/') { i++; const d = num(parseFactor()); if (d === 0) throw new Error('div0'); v = num(v) / d; }
-        else if (peek() === '%') { i++; v = num(v) % num(parseFactor()); }
+        if (peek() === '^') { i++; v = Math.pow(num(v), num(parseFactor())); }
         else return v;
       }
     }
     function captureArgs() {
-      // IF用：引数を評価せず文字列のまま取り出す
+      // 遅延評価関数用：引数を評価せず文字列のまま取り出す
       const args = [];
       let depth = 0;
       let cur = '';
@@ -1808,109 +1873,297 @@
       }
       throw new Error('paren');
     }
+    // 'タブ名'! / タブ名! を読めたらタブを返す（読めなければ null で位置も戻す）
+    function tryParseSheetPrefix() {
+      const rest = src.slice(i);
+      let m = rest.match(/^'((?:[^']|'')+)'!/);
+      if (m) {
+        const tab = resolveTabBySheetName(m[1].replace(/''/g, "'"));
+        if (!tab) throw new Error('sheet');
+        i += m[0].length;
+        return tab;
+      }
+      m = rest.match(/^([^\s!(),:+\-*/^&=<>;"']+)!/);
+      if (m && !/^[A-Za-z]+\d+$/.test(m[1])) {
+        const tab = resolveTabBySheetName(m[1]);
+        if (!tab) throw new Error('sheet');
+        i += m[0].length;
+        return tab;
+      }
+      return null;
+    }
     function parseFactor() {
       skip();
-      if (peek() === '-') { i++; return -num(parseFactor()); }
-      if (peek() === '+') { i++; return num(parseFactor()); }
-      if (peek() === '(') {
+      let v;
+      if (peek() === '-') { i++; v = -num(parseFactor()); }
+      else if (peek() === '+') { i++; v = num(parseFactor()); }
+      else if (peek() === '(') {
         i++;
-        const v = parseComparison();
+        v = parseComparison();
         skip();
         if (peek() !== ')') throw new Error('paren');
         i++;
-        return v;
-      }
-      if (peek() === '"') {
+      } else if (peek() === '"') {
         i++;
         let out = '';
-        while (i < src.length) {
+        for (;;) {
+          if (i >= src.length) throw new Error('string');
           if (src[i] === '"') {
             if (src[i + 1] === '"') { out += '"'; i += 2; continue; }
             i++;
-            return out;
+            break;
           }
           out += src[i];
           i++;
         }
-        throw new Error('string');
+        v = out;
+      } else {
+        const rest = src.slice(i);
+        let m = rest.match(/^[0-9]*\.?[0-9]+/);
+        if (m) {
+          i += m[0].length;
+          v = Number(m[0]);
+        } else if ((m = rest.match(/^(TRUE|FALSE)\b/i)) && !/^\s*\(/.test(rest.slice(m[0].length))) {
+          i += m[0].length;
+          v = m[1].toUpperCase() === 'TRUE' ? 1 : 0;
+        } else if ((m = rest.match(/^([A-Za-z][A-Za-z0-9_.]*)\s*\(/))) {
+          const fn = m[1].toUpperCase();
+          i += m[0].length;
+          v = evalFunctionCall(fn);
+        } else {
+          const tab = tryParseSheetPrefix();
+          const rest2 = src.slice(i);
+          m = rest2.match(/^\$?[A-Za-z]+\$?[0-9]+/);
+          if (!m) throw new Error('parse');
+          i += m[0].length;
+          const { r, c } = sheetRefToRC(m[0]);
+          v = tab ? valueInOtherTab(tab, r, c, seen) : sheetValue(r, c, seen);
+        }
       }
-      const rest = src.slice(i);
-      let m = rest.match(/^[0-9]*\.?[0-9]+/);
-      if (m) { i += m[0].length; return Number(m[0]); }
-      m = rest.match(/^([A-Za-z]+)\s*\(/);
-      if (m) {
-        const fn = m[1].toUpperCase();
-        i += m[0].length;
+      // 後置 % はパーセント（Excel準拠。剰余は MOD 関数）
+      skip();
+      while (peek() === '%') { i++; v = num(v) / 100; skip(); }
+      return v;
+    }
+    function evalFunctionCall(fn) {
+      if (fn === 'IF' || fn === 'IFS' || fn === 'IFERROR' || fn === 'IFNA' || fn === 'CHOOSE') {
+        const rawArgs = captureArgs();
         if (fn === 'IF') {
-          const rawArgs = captureArgs();
           if (rawArgs.length < 2) throw new Error('if');
-          const cond = evalSheetFormula(rawArgs[0], seen);
-          const truthy = typeof cond === 'number' ? cond !== 0 : String(cond).toUpperCase() === 'TRUE';
-          const chosen = truthy ? rawArgs[1] : rawArgs[2];
+          const chosen = truthy(evalSheetFormula(rawArgs[0], seen)) ? rawArgs[1] : rawArgs[2];
           return chosen === undefined ? 0 : evalSheetFormula(chosen, seen);
         }
-        const args = [];
-        skip();
-        if (peek() !== ')') {
-          for (;;) {
-            args.push(parseArg());
-            skip();
-            if (peek() === ',' || peek() === ';') { i++; continue; }
-            break;
+        if (fn === 'IFS') {
+          for (let k = 0; k + 1 < rawArgs.length; k += 2) {
+            if (truthy(evalSheetFormula(rawArgs[k], seen))) {
+              return evalSheetFormula(rawArgs[k + 1], seen);
+            }
           }
+          throw new Error('ifs');
         }
-        skip();
-        if (peek() !== ')') throw new Error('paren');
-        i++;
-        return applySheetFunction(fn, args);
+        if (fn === 'CHOOSE') {
+          const idx = Math.floor(num(evalSheetFormula(rawArgs[0], seen)));
+          if (idx < 1 || idx >= rawArgs.length) throw new Error('choose');
+          return evalSheetFormula(rawArgs[idx], seen);
+        }
+        // IFERROR / IFNA
+        try {
+          return evalSheetFormula(rawArgs[0], seen);
+        } catch (e) {
+          if (e && e.message === 'circular') throw e;
+          return rawArgs[1] === undefined ? '' : evalSheetFormula(rawArgs[1], seen);
+        }
       }
-      m = rest.match(/^\$?[A-Za-z]+\$?[0-9]+/);
-      if (m) {
-        i += m[0].length;
-        const { r, c } = sheetRefToRC(m[0]);
-        return sheetValue(r, c, seen);
+      const args = [];
+      skip();
+      if (peek() !== ')') {
+        for (;;) {
+          args.push(parseArg());
+          skip();
+          if (peek() === ',' || peek() === ';') { i++; continue; }
+          break;
+        }
       }
-      throw new Error('parse');
+      skip();
+      if (peek() !== ')') throw new Error('paren');
+      i++;
+      return applySheetFunction(fn, args);
     }
     function parseArg() {
       skip();
+      const save = i;
+      let tab = null;
+      try { tab = tryParseSheetPrefix(); } catch (_) { i = save; }
       const rest = src.slice(i);
-      const m = rest.match(/^(\$?[A-Za-z]+\$?[0-9]+)\s*:\s*(\$?[A-Za-z]+\$?[0-9]+)/);
+      const m = rest.match(/^(\$?[A-Za-z]+\$?[0-9]+)\s*:\s*(?:'[^']+'!|[^\s!(),:+\-*/^&=<>;"']+!)?(\$?[A-Za-z]+\$?[0-9]+)/);
       if (m) {
         i += m[0].length;
         const a = sheetRefToRC(m[1]);
         const b = sheetRefToRC(m[2]);
+        const grid = [];
         const raws = [];
         const nums = [];
         for (let r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r++) {
+          const row = [];
           for (let c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c++) {
-            const v = sheetValue(r, c, seen);
+            const v = tab ? valueInOtherTab(tab, r, c, seen) : sheetValue(r, c, seen);
+            row.push(v);
             raws.push(v);
             if (typeof v === 'number') nums.push(v);
           }
+          grid.push(row);
         }
-        return { nums, raws, single: undefined };
+        const arg = { nums, raws, grid, single: undefined,
+          rows: grid.length, cols: grid[0] ? grid[0].length : 0 };
+        // FILTER 用：範囲に対する比較（B2:B5>=80）は真偽グリッドにする
+        skip();
+        const cm = src.slice(i).match(/^(>=|<=|<>|!=|=|>|<)/);
+        if (cm) {
+          i += cm[0].length;
+          const right = parseConcat();
+          const boolGrid = grid.map((row) => row.map((v) => compareValues(v, cm[1], right)));
+          return { nums: boolGrid.flat(), raws: boolGrid.flat(), grid: boolGrid,
+            single: undefined, rows: arg.rows, cols: arg.cols };
+        }
+        return arg;
       }
+      i = save;
       const v = parseComparison();
-      return { nums: typeof v === 'number' ? [v] : [], raws: [v], single: v };
+      if (v && v.__array) {
+        const grid = v.__array;
+        const raws = grid.flat();
+        return { nums: raws.filter((x) => typeof x === 'number'), raws, grid,
+          single: raws[0], rows: grid.length, cols: grid[0] ? grid[0].length : 0 };
+      }
+      return { nums: typeof v === 'number' ? [v] : [], raws: [v], grid: [[v]],
+        single: v, rows: 1, cols: 1 };
     }
     function applySheetFunction(fn, args) {
       const vals = args.flatMap((a) => a.nums);
+      const single = (idx, dflt) => args[idx] ? args[idx].single : dflt;
+      const sNum = (idx, dflt = 0) => num(single(idx, dflt));
+      const sText = (idx, dflt = '') => text(single(idx, dflt));
+      const dateSerial = (v) => {
+        if (typeof v === 'number') return v;
+        const m = String(v).trim().match(
+          /^([0-9]{4})[/-]([0-9]{1,2})[/-]([0-9]{1,2})(?:[ T]([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?)?$/);
+        if (!m) throw new Error('date');
+        const t = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+        return t / 86400000 + 25569; // Excelシリアル（1899-12-30起点）
+      };
+      const serialToDate = (serial) => new Date((serial - 25569) * 86400000);
       switch (fn) {
+        // 集計
         case 'SUM': return vals.reduce((a, b) => a + b, 0);
+        case 'SUMPRODUCT': {
+          if (!args.length) return 0;
+          const len = Math.max(...args.map((a) => a.raws.length));
+          let total = 0;
+          for (let k = 0; k < len; k++) {
+            total += args.reduce((acc, a) => acc * num(a.raws[k]), 1);
+          }
+          return total;
+        }
         case 'AVERAGE': case 'AVG':
           if (!vals.length) throw new Error('empty');
           return vals.reduce((a, b) => a + b, 0) / vals.length;
         case 'COUNT': return vals.length;
         case 'COUNTA': return args.flatMap((a) => a.raws).filter((v) => String(v).trim() !== '').length;
+        case 'COUNTBLANK': return args.flatMap((a) => a.raws).filter((v) => String(v).trim() === '').length;
         case 'MAX': return vals.length ? Math.max(...vals) : 0;
         case 'MIN': return vals.length ? Math.min(...vals) : 0;
-        case 'ABS': return Math.abs(vals[0] ?? 0);
-        case 'ROUND': {
-          const d = vals[1] ?? 0;
-          const p = Math.pow(10, d);
-          return Math.round((vals[0] ?? 0) * p) / p;
+        case 'MEDIAN': {
+          if (!vals.length) throw new Error('empty');
+          const sorted = [...vals].sort((a, b) => a - b);
+          const mid = Math.floor(sorted.length / 2);
+          return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
         }
+        case 'MODE': {
+          if (!vals.length) throw new Error('empty');
+          const counts = new Map();
+          vals.forEach((v) => counts.set(v, (counts.get(v) || 0) + 1));
+          return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        }
+        case 'STDEV': case 'STDEVS': case 'VAR': case 'VARS':
+        case 'STDEVP': case 'STDEVPA': case 'VARP': {
+          if (!vals.length) throw new Error('empty');
+          const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+          const pop = fn === 'STDEVP' || fn === 'STDEVPA' || fn === 'VARP';
+          const denom = pop ? vals.length : vals.length - 1;
+          if (denom <= 0) throw new Error('empty');
+          const variance = vals.reduce((a, b) => a + (b - mean) ** 2, 0) / denom;
+          return fn.startsWith('STDEV') ? Math.sqrt(variance) : variance;
+        }
+        case 'LARGE': case 'SMALL': {
+          const sorted = [...vals].sort((a, b) => fn === 'LARGE' ? b - a : a - b);
+          const k = Math.floor(sNum(args.length - 1, 1));
+          // 最後の引数が順位（範囲の数値と混ざるため vals から除く）
+          const pool = args.slice(0, -1).flatMap((a) => a.nums)
+            .sort((a, b) => fn === 'LARGE' ? b - a : a - b);
+          if (k < 1 || k > pool.length) throw new Error('rank');
+          return pool[k - 1];
+        }
+        case 'RANK': case 'RANKAVG': {
+          const pool = args[1] ? args[1].nums : [];
+          const v = sNum(0);
+          const desc = !(args[2] && truthy(args[2].single));
+          return pool.filter((x) => desc ? x > v : x < v).length + 1;
+        }
+        // 数学
+        case 'ABS': return Math.abs(sNum(0));
+        case 'SIGN': return Math.sign(sNum(0));
+        case 'INT': return Math.floor(sNum(0));
+        case 'TRUNC': {
+          const p = Math.pow(10, sNum(1, 0));
+          return Math.trunc(sNum(0) * p) / p;
+        }
+        case 'ROUND': case 'ROUNDUP': case 'ROUNDDOWN': {
+          const p = Math.pow(10, sNum(1, 0));
+          const v = sNum(0) * p;
+          const r = fn === 'ROUND' ? Math.round(Math.abs(v)) * Math.sign(v)
+            : fn === 'ROUNDUP' ? Math.ceil(Math.abs(v)) * Math.sign(v)
+            : Math.trunc(v);
+          return r / p;
+        }
+        case 'CEILING': case 'FLOOR': {
+          const step = Math.abs(sNum(1, 1)) || 1;
+          const v = sNum(0) / step;
+          return (fn === 'CEILING' ? Math.ceil(v) : Math.floor(v)) * step;
+        }
+        case 'MOD': {
+          const d = sNum(1);
+          if (d === 0) throw new Error('div0');
+          return ((sNum(0) % d) + d) % d;
+        }
+        case 'SQRT': if (sNum(0) < 0) throw new Error('sqrt'); return Math.sqrt(sNum(0));
+        case 'POWER': return Math.pow(sNum(0), sNum(1));
+        case 'EXP': return Math.exp(sNum(0));
+        case 'LN': if (sNum(0) <= 0) throw new Error('ln'); return Math.log(sNum(0));
+        case 'LOG10': if (sNum(0) <= 0) throw new Error('log'); return Math.log10(sNum(0));
+        case 'LOG': {
+          if (sNum(0) <= 0) throw new Error('log');
+          return Math.log(sNum(0)) / Math.log(sNum(1, 10));
+        }
+        case 'PI': return Math.PI;
+        case 'RAND': return Math.random();
+        case 'RANDBETWEEN': {
+          const lo = Math.ceil(sNum(0));
+          const hi = Math.floor(sNum(1));
+          return lo + Math.floor(Math.random() * (hi - lo + 1));
+        }
+        case 'GCD': case 'LCM': {
+          const ints = vals.map((v) => Math.abs(Math.trunc(v)));
+          const gcd2 = (a, b) => b ? gcd2(b, a % b) : a;
+          if (fn === 'GCD') return ints.reduce(gcd2, 0);
+          return ints.reduce((a, b) => a && b ? a / gcd2(a, b) * b : 0, 1);
+        }
+        // 論理
+        case 'AND': return args.flatMap((a) => a.raws).every(truthy) ? 1 : 0;
+        case 'OR': return args.flatMap((a) => a.raws).some(truthy) ? 1 : 0;
+        case 'NOT': return truthy(single(0)) ? 0 : 1;
+        case 'TRUE': return 1;
+        case 'FALSE': return 0;
+        // 条件集計
         case 'COUNTIF': {
           if (args.length < 2) throw new Error('countif');
           return args[0].raws.filter((v) => matchSheetCriteria(v, args[1].single)).length;
@@ -1931,6 +2184,274 @@
             return total / count;
           }
           return total;
+        }
+        case 'COUNTIFS': case 'SUMIFS': case 'AVERAGEIFS':
+        case 'MAXIFS': case 'MINIFS': {
+          const isCount = fn === 'COUNTIFS';
+          const sumArg = isCount ? null : args[0];
+          const pairStart = isCount ? 0 : 1;
+          const pairs = [];
+          for (let k = pairStart; k + 1 < args.length; k += 2) {
+            pairs.push([args[k].raws, args[k + 1].single]);
+          }
+          if (!pairs.length) throw new Error('ifs');
+          const len = pairs[0][0].length;
+          const matched = [];
+          for (let idx = 0; idx < len; idx++) {
+            if (pairs.every(([raws, crit]) => matchSheetCriteria(raws[idx], crit))) {
+              matched.push(idx);
+            }
+          }
+          if (isCount) return matched.length;
+          const picked = matched.map((idx) => num(sumArg.raws[idx]));
+          if (fn === 'SUMIFS') return picked.reduce((a, b) => a + b, 0);
+          if (!picked.length) throw new Error('empty');
+          if (fn === 'AVERAGEIFS') return picked.reduce((a, b) => a + b, 0) / picked.length;
+          return fn === 'MAXIFS' ? Math.max(...picked) : Math.min(...picked);
+        }
+        // 検索
+        case 'INDEX': {
+          const grid = args[0] ? args[0].grid : [[undefined]];
+          const r = Math.floor(sNum(1, 1));
+          const c = Math.floor(sNum(2, 1));
+          if (grid.length === 1 && args[2] === undefined) return grid[0][r - 1];
+          if (grid[0].length === 1 && args[2] === undefined) return grid[r - 1][0];
+          const v = grid[r - 1] && grid[r - 1][c - 1];
+          if (v === undefined) throw new Error('index');
+          return v;
+        }
+        case 'MATCH': {
+          const target = single(0);
+          const raws = args[1] ? args[1].raws : [];
+          const mode = args[2] ? sNum(2, 1) : 1;
+          if (mode === 0) {
+            const idx = raws.findIndex((v) =>
+              String(v) === String(target) ||
+              (typeof target === 'string' && wildcardMatch(String(v), target)));
+            if (idx < 0) throw new Error('match');
+            return idx + 1;
+          }
+          let found = -1;
+          raws.forEach((v, idx) => {
+            const ok = mode > 0 ? num(v) <= num(target) : num(v) >= num(target);
+            if (ok) found = idx;
+          });
+          if (found < 0) throw new Error('match');
+          return found + 1;
+        }
+        case 'VLOOKUP': case 'HLOOKUP': {
+          const target = single(0);
+          const grid = args[1] ? args[1].grid : [];
+          const pos = Math.floor(sNum(2, 1)) - 1;
+          const exact = args[3] !== undefined && !truthy(args[3].single);
+          const lines = fn === 'VLOOKUP' ? grid
+            : grid[0].map((_, c) => grid.map((row) => row[c]));
+          let found = null;
+          for (const line of lines) {
+            const key = line[0];
+            const hit = exact
+              ? String(key) === String(target) ||
+                (typeof target === 'string' && wildcardMatch(String(key), target))
+              : num(key) <= num(target);
+            if (hit) found = line;
+            if (exact && hit) break;
+            if (!exact && num(key) > num(target)) break;
+          }
+          if (!found || found[pos] === undefined) throw new Error('lookup');
+          return found[pos];
+        }
+        case 'XLOOKUP': {
+          const target = single(0);
+          const lookRaws = args[1] ? args[1].raws : [];
+          const returnGrid = args[2] ? args[2].grid : [];
+          const mode = args[4] ? sNum(4, 0) : 0;
+          let idx = lookRaws.findIndex((v) =>
+            String(v) === String(target) ||
+            (mode === 2 && typeof target === 'string' && wildcardMatch(String(v), target)));
+          if (idx < 0) {
+            if (args[3] !== undefined) return args[3].single;
+            throw new Error('xlookup');
+          }
+          const vertical = (args[1].rows || 1) >= (args[1].cols || 1);
+          if (vertical) {
+            const row = returnGrid[idx];
+            if (!row) throw new Error('xlookup');
+            return row.length > 1 ? { __array: [row] } : row[0];
+          }
+          const col = returnGrid.map((row) => row[idx]);
+          return col.length > 1 ? { __array: col.map((v) => [v]) } : col[0];
+        }
+        case 'ROWS': return args[0] ? args[0].rows : 1;
+        case 'COLUMNS': return args[0] ? args[0].cols : 1;
+        // 動的配列（スピル）
+        case 'FILTER': {
+          const grid = args[0] ? args[0].grid : [];
+          const cond = args[1] ? args[1].grid : [];
+          const byRow = (args[1].rows || 1) >= (args[1].cols || 1) || grid.length !== 1;
+          let out;
+          if (byRow) {
+            out = grid.filter((_, r) => truthy(cond[r] && cond[r][0]));
+          } else {
+            const keepCols = grid[0].map((_, c) => truthy(cond[0] && cond[0][c]));
+            out = grid.map((row) => row.filter((_, c) => keepCols[c]));
+          }
+          if (!out.length || (out[0] && out[0].length === 0)) {
+            if (args[2] !== undefined) return { __array: [[args[2].single]] };
+            throw new Error('filter-empty');
+          }
+          return { __array: out };
+        }
+        case 'UNIQUE': {
+          const grid = args[0] ? args[0].grid : [];
+          const seenKeys = new Set();
+          const out = [];
+          grid.forEach((row) => {
+            const key = row.map(String).join('\u0000');
+            if (!seenKeys.has(key)) { seenKeys.add(key); out.push(row); }
+          });
+          return { __array: out };
+        }
+        case 'SORT': {
+          const grid = (args[0] ? args[0].grid : []).map((row) => [...row]);
+          const col = Math.max(1, Math.floor(sNum(1, 1))) - 1;
+          const desc = args[2] && sNum(2, 1) < 0;
+          grid.sort((a, b) => {
+            const x = a[col];
+            const y = b[col];
+            const cmp = typeof x === 'number' && typeof y === 'number'
+              ? x - y : String(x).localeCompare(String(y), 'ja', { numeric: true });
+            return desc ? -cmp : cmp;
+          });
+          return { __array: grid };
+        }
+        case 'TRANSPOSE': {
+          const grid = args[0] ? args[0].grid : [];
+          return { __array: grid[0].map((_, c) => grid.map((row) => row[c])) };
+        }
+        // 文字列
+        case 'LEFT': return sText(0).slice(0, Math.max(0, Math.floor(sNum(1, 1))));
+        case 'RIGHT': {
+          const t = sText(0);
+          const n = Math.max(0, Math.floor(sNum(1, 1)));
+          return n === 0 ? '' : t.slice(-n);
+        }
+        case 'MID': return sText(0).slice(
+          Math.max(0, Math.floor(sNum(1, 1)) - 1),
+          Math.max(0, Math.floor(sNum(1, 1)) - 1) + Math.max(0, Math.floor(sNum(2, 0))));
+        case 'LEN': return sText(0).length;
+        case 'FIND': case 'SEARCH': {
+          const hay = fn === 'SEARCH' ? sText(1).toLowerCase() : sText(1);
+          const needle = fn === 'SEARCH' ? sText(0).toLowerCase() : sText(0);
+          const idx = hay.indexOf(needle, Math.max(0, Math.floor(sNum(2, 1)) - 1));
+          if (idx < 0) throw new Error('find');
+          return idx + 1;
+        }
+        case 'SUBSTITUTE': {
+          const t = sText(0);
+          const from = sText(1);
+          const to = sText(2);
+          if (from === '') return t;
+          if (args[3] !== undefined) {
+            let count = 0;
+            const nth = Math.floor(sNum(3, 1));
+            return t.replaceAll(from, (m) => (++count === nth ? to : m));
+          }
+          return t.split(from).join(to);
+        }
+        case 'REPLACE': {
+          const t = sText(0);
+          const start = Math.max(0, Math.floor(sNum(1, 1)) - 1);
+          return t.slice(0, start) + sText(3) + t.slice(start + Math.max(0, Math.floor(sNum(2, 0))));
+        }
+        case 'UPPER': return sText(0).toUpperCase();
+        case 'LOWER': return sText(0).toLowerCase();
+        case 'TRIM': return sText(0).replace(/\s+/g, ' ').trim();
+        case 'REPT': return sText(0).repeat(Math.max(0, Math.floor(sNum(1, 0))));
+        case 'CONCAT': return args.flatMap((a) => a.raws).map(text).join('');
+        case 'TEXTJOIN': {
+          const delim = sText(0);
+          const ignoreEmpty = args[1] && truthy(args[1].single);
+          const parts = args.slice(2).flatMap((a) => a.raws).map(text);
+          return (ignoreEmpty ? parts.filter((p) => p !== '') : parts).join(delim);
+        }
+        case 'VALUE': {
+          const n = Number(sText(0).replace(/[,\s%]/g, ''));
+          if (!Number.isFinite(n)) throw new Error('value');
+          return sText(0).includes('%') ? n / 100 : n;
+        }
+        case 'CHAR': return String.fromCharCode(Math.floor(sNum(0)));
+        case 'CODE': return sText(0).charCodeAt(0) || 0;
+        case 'TEXT': {
+          const v = single(0);
+          const fmt = sText(1);
+          if (/[ymdhs]/i.test(fmt) && !/^0/.test(fmt)) {
+            const d = serialToDate(dateSerial(v));
+            const pad = (n) => String(n).padStart(2, '0');
+            return fmt
+              .replace(/yyyy/gi, String(d.getUTCFullYear()))
+              .replace(/yy/gi, String(d.getUTCFullYear()).slice(-2))
+              .replace(/mm/g, pad(d.getUTCMonth() + 1))
+              .replace(/m/g, String(d.getUTCMonth() + 1))
+              .replace(/dd/gi, pad(d.getUTCDate()))
+              .replace(/d/gi, String(d.getUTCDate()))
+              .replace(/hh/gi, pad(d.getUTCHours()))
+              .replace(/ss/gi, pad(d.getUTCSeconds()));
+          }
+          const n = num(v);
+          if (fmt.includes('%')) {
+            const dec = (fmt.split('.')[1] || '').replace(/[^0]/g, '').length;
+            return (n * 100).toFixed(dec) + '%';
+          }
+          const dec = (fmt.split('.')[1] || '').replace(/[^0#]/g, '').length;
+          const grouped = fmt.includes(',');
+          return grouped
+            ? n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })
+            : n.toFixed(dec);
+        }
+        // 日付・時刻
+        case 'TODAY': {
+          const now = new Date();
+          return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000 + 25569;
+        }
+        case 'NOW': return Date.now() / 86400000 + 25569 -
+          new Date().getTimezoneOffset() / 1440;
+        case 'DATE': return Date.UTC(sNum(0), sNum(1) - 1, sNum(2)) / 86400000 + 25569;
+        case 'TIME': return (sNum(0) * 3600 + sNum(1) * 60 + sNum(2)) / 86400;
+        case 'YEAR': return serialToDate(dateSerial(single(0))).getUTCFullYear();
+        case 'MONTH': return serialToDate(dateSerial(single(0))).getUTCMonth() + 1;
+        case 'DAY': return serialToDate(dateSerial(single(0))).getUTCDate();
+        case 'HOUR': return serialToDate(dateSerial(single(0))).getUTCHours();
+        case 'MINUTE': return serialToDate(dateSerial(single(0))).getUTCMinutes();
+        case 'SECOND': return serialToDate(dateSerial(single(0))).getUTCSeconds();
+        case 'WEEKDAY': {
+          const dow = serialToDate(dateSerial(single(0))).getUTCDay(); // 0=日
+          const type = Math.floor(sNum(1, 1));
+          if (type === 2) return ((dow + 6) % 7) + 1; // 月=1
+          if (type === 3) return (dow + 6) % 7; // 月=0
+          return dow + 1; // 日=1
+        }
+        case 'EDATE': {
+          const d = serialToDate(dateSerial(single(0)));
+          const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.floor(sNum(1)),
+            d.getUTCDate());
+          return t / 86400000 + 25569;
+        }
+        case 'EOMONTH': {
+          const d = serialToDate(dateSerial(single(0)));
+          const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.floor(sNum(1)) + 1, 0);
+          return t / 86400000 + 25569;
+        }
+        case 'DATEDIF': {
+          const a = serialToDate(dateSerial(single(0)));
+          const b = serialToDate(dateSerial(single(1)));
+          const unit = sText(2, 'D').toUpperCase();
+          if (unit === 'D') return Math.floor((b - a) / 86400000);
+          let months = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 +
+            (b.getUTCMonth() - a.getUTCMonth());
+          if (b.getUTCDate() < a.getUTCDate()) months--;
+          if (unit === 'M') return months;
+          if (unit === 'Y') return Math.floor(months / 12);
+          throw new Error('datedif');
         }
         default: throw new Error('fn');
       }
@@ -2270,6 +2791,41 @@
       html += '</tr>';
     }
     html += '</thead><tbody>';
+    // 動的配列（FILTER等）のスピル表示：空セルへ結果を流し込み、塞がっていれば #SPILL!
+    const spillMap = new Map();
+    const spillBlocked = new Set();
+    for (let r = 0; r < renderRows; r++) {
+      for (let c = 0; c < renderCols; c++) {
+        const raw = sheet.rows[r] && sheet.rows[r][c];
+        if (!isSheetFormulaText(raw) ||
+            !/\b(FILTER|UNIQUE|SORT|TRANSPOSE|XLOOKUP)\s*\(/i.test(raw)) continue;
+        let result;
+        try {
+          result = evalSheetFormula(raw.slice(1),
+            new Set([sheet.tabId + ':' + r + ',' + c]));
+        } catch (_) { continue; }
+        if (!result || !result.__array) continue;
+        const grid = result.__array;
+        let blocked = false;
+        for (let dr = 0; dr < grid.length && !blocked; dr++) {
+          for (let dc = 0; dc < (grid[dr] ? grid[dr].length : 0); dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const tr = r + dr;
+            const tc = c + dc;
+            if (tr >= sheet.rows.length || tc >= sheet.cols ||
+                String(sheet.rows[tr][tc] ?? '') !== '' || spillMap.has(tr + ',' + tc)) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+        if (blocked) { spillBlocked.add(r + ',' + c); continue; }
+        grid.forEach((row, dr) => row.forEach((v, dc) => {
+          if (dr === 0 && dc === 0) return;
+          spillMap.set((r + dr) + ',' + (c + dc), formatSheetNumber(v));
+        }));
+      }
+    }
     for (let r = 0; r < renderRows; r++) {
       const rh = sheetRowHeight(r);
       const frozenRow = r < freeze.rows;
@@ -2277,7 +2833,9 @@
       html += `<tr${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}${frozenRow ? ' sheet-frozen-head' : ''}" data-row="${r}"${frozenRow ? ` style="top:${rowTop[r]}px"` : ''}>${r + 1}</th>`;
       for (let c = 0; c < renderCols; c++) {
         if (sheetColHidden(c)) continue;
-        const v = sheetDisplayValue(r, c);
+        const v = spillBlocked.has(r + ',' + c) ? '#SPILL!'
+          : spillMap.has(r + ',' + c) ? spillMap.get(r + ',' + c)
+          : sheetDisplayValue(r, c);
         const num = String(v).trim() !== '' && Number.isFinite(Number(String(v).replace(/,/g, '')));
         const frozenCol = c < freeze.cols;
         const fbtn = sheetFilterButtonsHtml(r, c);
@@ -2285,6 +2843,7 @@
           fbtn.count ? `sheet-filter-head-${fbtn.count}` : '',
           r === sheet.selR && c === sheet.selC ? 'sheet-selected' : '',
           sheetRange && r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2 ? 'sheet-in-range' : '',
+          spillMap.has(r + ',' + c) ? 'sheet-spilled' : '',
           frozenCol ? 'sheet-frozen-col' : '',
           frozenRow ? 'sheet-frozen-row' : '',
           frozenCol && c === freeze.cols - 1 ? 'sheet-frozen-edge-r' : '',
@@ -2307,6 +2866,7 @@
     const fb = document.getElementById('sheetFreezeBtn');
     if (fb) fb.classList.toggle('active', freeze.rows > 0 || freeze.cols > 0);
     updateSheetFormulaBar();
+    renderAutofillHandle();
   }
   function updateSheetFormulaBar() {
     if (!sheet) return;
@@ -2332,6 +2892,7 @@
     if (rowHead) rowHead.classList.add('sheet-head-active');
     updateSheetFormulaBar();
     updateStatusBar();
+    renderAutofillHandle();
   }
   // 表の変更をテキストへ反映（undoスナップショットは変更前に取ること）
   function commitSheetToText() {
@@ -2376,7 +2937,273 @@
     sheetFormulaEdit = on && sheet ? { r: sheet.selR, c: sheet.selC } : null;
     updateFormulaEditButtons();
     updateFormulaPickMode();
+    renderAutofillHandle();
   }
+  // ==========================================
+  // オートフィル：選択セル／範囲の右下ハンドルをドラッグして
+  // 連番（数字・文字列中の数字・曜日・日付）と関数の相対参照コピーを行う
+  // ==========================================
+  let sheetAutofillDrag = null;
+  function renderAutofillHandle() {
+    sheetTable.querySelectorAll('.sheet-autofill-handle').forEach((el) => el.remove());
+    if (!sheet || sheetFormulaEdit) return;
+    if (sheetTable.querySelector('.sheet-cell-input')) return;
+    const r = sheetRange ? sheetRange.r2 : sheet.selR;
+    const c = sheetRange ? sheetRange.c2 : sheet.selC;
+    const td = sheetTable.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
+    if (!td) return;
+    const handle = document.createElement('span');
+    handle.className = 'sheet-autofill-handle';
+    handle.title = 'ドラッグでオートフィル（連番・関数コピー）';
+    td.appendChild(handle);
+  }
+  function shiftFormulaRefs(raw, dr, dc) {
+    // 文字列リテラル内は触らず、相対参照だけをずらす（$付きは固定）
+    let out = '';
+    let i = 0;
+    while (i < raw.length) {
+      const ch = raw[i];
+      if (ch === "'") {
+        // 'タブ名'! の中は参照としてずらさない
+        let j = i + 1;
+        while (j < raw.length) {
+          if (raw[j] === "'") {
+            if (raw[j + 1] === "'") { j += 2; continue; }
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += raw.slice(i, j);
+        i = j;
+        continue;
+      }
+      if (ch === '"') {
+        let j = i + 1;
+        while (j < raw.length) {
+          if (raw[j] === '"') {
+            if (raw[j + 1] === '"') { j += 2; continue; }
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += raw.slice(i, j);
+        i = j;
+        continue;
+      }
+      const m = raw.slice(i).match(/^(\$?)([A-Za-z]+)(\$?)([0-9]+)/);
+      const prev = i > 0 ? raw[i - 1] : '';
+      if (m && !/[A-Za-z0-9_.]/.test(prev) && raw[i + m[0].length] !== '(') {
+        let col = 0;
+        for (const cch of m[2].toUpperCase()) col = col * 26 + (cch.charCodeAt(0) - 64);
+        col -= 1;
+        let row = Number(m[4]) - 1;
+        if (!m[1]) col += dc;
+        if (!m[3]) row += dr;
+        out += (col < 0 || row < 0) ? '#REF!' : m[1] + colName(col) + m[3] + (row + 1);
+        i += m[0].length;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  }
+  const AUTOFILL_WEEKDAYS = ['月', '火', '水', '木', '金', '土', '日'];
+  function autofillSeqValue(seq, pos) {
+    // seq: フィル方向に並んだ元セルの値。pos: 元範囲先頭からの位置（範囲外も可）
+    const len = seq.length;
+    const pattern = seq[((pos % len) + len) % len];
+    const numRe = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/;
+    if (seq.every((v) => numRe.test(String(v).trim()))) {
+      const nums = seq.map((v) => Number(v));
+      const diff = len >= 2 ? nums[len - 1] - nums[len - 2] : 1;
+      return formatSheetNumber(nums[0] + diff * pos);
+    }
+    // 曜日（月／月曜日）
+    const wd = seq.map((v) => {
+      const m = String(v).trim().match(/^([月火水木金土日])(曜日)?$/);
+      return m ? { idx: AUTOFILL_WEEKDAYS.indexOf(m[1]), suffix: m[2] || '' } : null;
+    });
+    if (wd.every(Boolean) && wd.every((w) => w.suffix === wd[0].suffix)) {
+      let diff = 1;
+      if (len >= 2) {
+        diff = ((wd[len - 1].idx - wd[len - 2].idx) % 7 + 7) % 7;
+        if (diff === 0) diff = 7;
+        if (diff > 3) diff -= 7;
+      }
+      const idx = ((wd[0].idx + diff * pos) % 7 + 7) % 7;
+      return AUTOFILL_WEEKDAYS[idx] + wd[0].suffix;
+    }
+    // 日付 YYYY/MM/DD・YYYY-MM-DD
+    const dates = seq.map((v) => {
+      const m = String(v).trim().match(/^([0-9]{4})([/-])([0-9]{1,2})\2([0-9]{1,2})$/);
+      return m ? { t: Date.UTC(+m[1], +m[3] - 1, +m[4]), sep: m[2] } : null;
+    });
+    if (dates.every(Boolean)) {
+      const day = 86400000;
+      const diff = len >= 2 ? Math.round((dates[len - 1].t - dates[len - 2].t) / day) : 1;
+      const d = new Date(dates[0].t + diff * pos * day);
+      const sep = dates[0].sep;
+      return d.getUTCFullYear() + sep +
+        String(d.getUTCMonth() + 1).padStart(2, '0') + sep +
+        String(d.getUTCDate()).padStart(2, '0');
+    }
+    // 文字列中の最後の数字を増減（第1回→第2回、A01→A02、1組→2組）
+    const parts = seq.map((v) => {
+      const m = String(v).match(/^(.*?)(\d+)(\D*)$/);
+      return m ? { pre: m[1], num: Number(m[2]), width: m[2].length, post: m[3] } : null;
+    });
+    if (parts.every(Boolean) &&
+        parts.every((p) => p.pre === parts[0].pre && p.post === parts[0].post)) {
+      const diff = len >= 2 ? parts[len - 1].num - parts[len - 2].num : 1;
+      const n = parts[0].num + diff * pos;
+      const numText = n < 0 ? String(n)
+        : String(n).padStart(parts[0].width, '0');
+      return parts[0].pre + numText + parts[0].post;
+    }
+    return pattern;
+  }
+  function ensureSheetSize(rows, cols) {
+    while (sheet.rows.length < rows) sheet.rows.push(new Array(sheet.cols).fill(''));
+    if (cols > sheet.cols) {
+      sheet.rows.forEach((row) => { while (row.length < cols) row.push(''); });
+      sheet.cols = cols;
+    }
+  }
+  function applyAutofill(origin, target) {
+    // target: {r1,c1,r2,c2} 埋める範囲（元範囲は含まない）
+    if (!sheet || !target) return;
+    ensureSheetSize(target.r2 + 1, target.c2 + 1);
+    const vertical = target.c1 >= origin.c1 && target.c2 <= origin.c2 &&
+      (target.r2 < origin.r1 || target.r1 > origin.r2);
+    let changed = false;
+    const writes = [];
+    for (let r = target.r1; r <= target.r2; r++) {
+      for (let c = target.c1; c <= target.c2; c++) {
+        let value;
+        if (vertical) {
+          const seq = [];
+          for (let or = origin.r1; or <= origin.r2; or++) seq.push(sheet.rows[or][c] ?? '');
+          const srcR = origin.r1 + (((r - origin.r1) % seq.length) + seq.length) % seq.length;
+          const src = sheet.rows[srcR][c] ?? '';
+          value = isSheetFormulaText(src)
+            ? shiftFormulaRefs(src, r - srcR, 0)
+            : autofillSeqValue(seq, r - origin.r1);
+        } else {
+          const seq = [];
+          for (let oc = origin.c1; oc <= origin.c2; oc++) seq.push(sheet.rows[r][oc] ?? '');
+          const srcC = origin.c1 + (((c - origin.c1) % seq.length) + seq.length) % seq.length;
+          const src = sheet.rows[r][srcC] ?? '';
+          value = isSheetFormulaText(src)
+            ? shiftFormulaRefs(src, 0, c - srcC)
+            : autofillSeqValue(seq, c - origin.c1);
+        }
+        if (sheet.rows[r][c] !== value) {
+          writes.push([r, c, value]);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) { renderSheet(); return; }
+    pushUndoSnapshot(true);
+    writes.forEach(([r, c, v]) => { sheet.rows[r][c] = v; });
+    commitSheetToText();
+    renderSheet();
+    const combined = {
+      r1: Math.min(origin.r1, target.r1), c1: Math.min(origin.c1, target.c1),
+      r2: Math.max(origin.r2, target.r2), c2: Math.max(origin.c2, target.c2)
+    };
+    selectSheetCell(combined.r1, combined.c1, false);
+    setSheetRange(combined.r1, combined.c1, combined.r2, combined.c2);
+    showToast('オートフィルしました');
+  }
+  function autofillTargetFor(origin, r, c) {
+    const down = r - origin.r2;
+    const up = origin.r1 - r;
+    const right = c - origin.c2;
+    const left = origin.c1 - c;
+    const max = Math.max(down, up, right, left);
+    if (max <= 0) return null;
+    if (max === down) return { r1: origin.r2 + 1, c1: origin.c1, r2: r, c2: origin.c2 };
+    if (max === up) return { r1: r, c1: origin.c1, r2: origin.r1 - 1, c2: origin.c2 };
+    if (max === right) return { r1: origin.r1, c1: origin.c2 + 1, r2: origin.r2, c2: c };
+    return { r1: origin.r1, c1: c, r2: origin.r2, c2: origin.c1 - 1 };
+  }
+  function paintAutofillPreview(target) {
+    sheetTable.querySelectorAll('td.sheet-autofill-target')
+      .forEach((el) => el.classList.remove('sheet-autofill-target'));
+    if (!target) return;
+    sheetTable.querySelectorAll('td[data-r]').forEach((td) => {
+      const r = Number(td.dataset.r);
+      const c = Number(td.dataset.c);
+      if (r >= target.r1 && r <= target.r2 && c >= target.c1 && c <= target.c2) {
+        td.classList.add('sheet-autofill-target');
+      }
+    });
+  }
+  tableView.addEventListener('pointerdown', (e) => {
+    if (!sheet || sheetFormulaEdit) return;
+    if (!e.target.closest || !e.target.closest('.sheet-autofill-handle')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const origin = sheetRange
+      ? { ...sheetRange }
+      : { r1: sheet.selR, c1: sheet.selC, r2: sheet.selR, c2: sheet.selC };
+    sheetAutofillDrag = { origin, target: null, x: e.clientX, y: e.clientY, timer: null };
+    document.body.classList.add('sheet-autofilling');
+  }, true);
+  window.addEventListener('pointermove', (e) => {
+    if (!sheetAutofillDrag) return;
+    sheetAutofillDrag.x = e.clientX;
+    sheetAutofillDrag.y = e.clientY;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const td = el && el.closest ? el.closest('td[data-r]') : null;
+    if (td) {
+      sheetAutofillDrag.target = autofillTargetFor(
+        sheetAutofillDrag.origin, Number(td.dataset.r), Number(td.dataset.c));
+      paintAutofillPreview(sheetAutofillDrag.target);
+    }
+    // 表の端では自動スクロールして範囲を伸ばせるようにする
+    const rect = sheetScroll.getBoundingClientRect();
+    const nearEdge = e.clientY > rect.bottom - 36 || e.clientY < rect.top + 36 ||
+      e.clientX > rect.right - 36 || e.clientX < rect.left + 36;
+    if (nearEdge && !sheetAutofillDrag.timer) {
+      sheetAutofillDrag.timer = setInterval(() => {
+        if (!sheetAutofillDrag) return;
+        const r2 = sheetScroll.getBoundingClientRect();
+        if (sheetAutofillDrag.y > r2.bottom - 36) sheetScroll.scrollTop += 28;
+        if (sheetAutofillDrag.y < r2.top + 36) sheetScroll.scrollTop -= 28;
+        if (sheetAutofillDrag.x > r2.right - 36) sheetScroll.scrollLeft += 28;
+        if (sheetAutofillDrag.x < r2.left + 36) sheetScroll.scrollLeft -= 28;
+        const el2 = document.elementFromPoint(sheetAutofillDrag.x, sheetAutofillDrag.y);
+        const td2 = el2 && el2.closest ? el2.closest('td[data-r]') : null;
+        if (td2) {
+          sheetAutofillDrag.target = autofillTargetFor(
+            sheetAutofillDrag.origin, Number(td2.dataset.r), Number(td2.dataset.c));
+          paintAutofillPreview(sheetAutofillDrag.target);
+        }
+      }, 50);
+    } else if (!nearEdge && sheetAutofillDrag.timer) {
+      clearInterval(sheetAutofillDrag.timer);
+      sheetAutofillDrag.timer = null;
+    }
+  });
+  function endAutofillDrag(commit) {
+    if (!sheetAutofillDrag) return;
+    const { origin, target, timer } = sheetAutofillDrag;
+    if (timer) clearInterval(timer);
+    sheetAutofillDrag = null;
+    document.body.classList.remove('sheet-autofilling');
+    paintAutofillPreview(null);
+    suppressSheetClickUntil = Date.now() + 350;
+    if (commit && target) applyAutofill(origin, target);
+    else renderAutofillHandle();
+  }
+  window.addEventListener('pointerup', () => endAutofillDrag(true));
+  window.addEventListener('pointercancel', () => endAutofillDrag(false));
+
   // 関数入力はセル内では受け付けず、数式バーでのみ入力する。
   // セル側は選択・参照範囲指定専用にするための移行先。
   function focusFormulaBarForEdit(value, caret) {
@@ -2834,11 +3661,13 @@
         td.classList.add('sheet-in-range');
       }
     });
+    renderAutofillHandle();
   }
   function clearSheetRange() {
     sheetRange = null;
     sheetRangeAxisHint = null;
     sheetTable.querySelectorAll('td.sheet-in-range').forEach((el) => el.classList.remove('sheet-in-range'));
+    renderAutofillHandle();
   }
   tableView.addEventListener('pointerdown', (e) => {
     if (!sheet) return;
@@ -4870,7 +5699,10 @@
         out += ch;
       }
     }
-    return out;
+    return out
+      .replace(/\bFILTER\s*\(/gi, '_xlfn._xlws.FILTER(')
+      .replace(/\b(UNIQUE|SORT|TRANSPOSE|XLOOKUP|TEXTJOIN|IFS|MAXIFS|MINIFS)\s*\(/gi,
+        '_xlfn.$1(');
   }
   function buildXlsxSheetXml(rows, tab) {
     const cols = Math.max(1, ...rows.map((r) => r.length));
@@ -4929,19 +5761,61 @@
       `<sheetFormatPr defaultRowHeight="15"/>${colsXml}<sheetData>${rowsXml}</sheetData></worksheet>`;
   }
   async function buildXlsxBlob(tab, contentText) {
-    let rows;
-    if (sheet && sheet.tabId === tab.id && contentText === undefined) {
-      rows = sheet.rows;
-    } else {
-      const text = contentText !== undefined ? contentText : editor.value;
-      const delim = sheetDelimiterForTab(tab) || guessDelimiter(text);
-      rows = parseDelimited(text, delim).rows;
-      const cols = Math.max(1, ...rows.map((r) => r.length));
-      rows.forEach((r) => { while (r.length < cols) r.push(''); });
+    const rowsFor = (t, textOverride) => {
+      if (sheet && sheet.tabId === t.id && textOverride === undefined) return sheet.rows;
+      const text = textOverride !== undefined ? textOverride
+        : t.id === activeTabId ? editor.value : t.content;
+      const delim = sheetDelimiterForTab(t) || guessDelimiter(text);
+      const parsed = parseDelimited(text, delim).rows;
+      const cols = Math.max(1, ...parsed.map((r) => r.length));
+      parsed.forEach((r) => { while (r.length < cols) r.push(''); });
+      return parsed;
+    };
+    const mainRows = rowsFor(tab, contentText);
+    // 他タブ参照されているタブもシートとして同梱する
+    const sheetTabs = [{ tab, rows: mainRows }];
+    const seenTabIds = new Set([tab.id]);
+    const queue = [mainRows];
+    while (queue.length) {
+      const rows = queue.shift();
+      rows.flat().forEach((cell) => {
+        if (!isSheetFormulaText(cell)) return;
+        const re = /'((?:[^']|'')+)'!|([^\s!(),:+\-*/^&=<>;"']+)!/g;
+        let m;
+        while ((m = re.exec(cell)) !== null) {
+          const refTab = resolveTabBySheetName((m[1] || m[2]).replace(/''/g, "'"));
+          if (refTab && !seenTabIds.has(refTab.id)) {
+            seenTabIds.add(refTab.id);
+            const refRows = rowsFor(refTab);
+            sheetTabs.push({ tab: refTab, rows: refRows });
+            queue.push(refRows);
+          }
+        }
+      });
     }
-    const baseName = (tab.fileName || tab.title || 'sheet')
-      .replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_') || 'sheet';
-    const sheetName = (baseName.replace(/[\[\]:*?/\\]/g, ' ').trim() || 'Sheet1').slice(0, 31);
+    const usedNames = new Set();
+    sheetTabs.forEach((entry, idx) => {
+      const base = (entry.tab.fileName || entry.tab.title || 'sheet')
+        .replace(/\.[^.]+$/, '').replace(/[\[\]:*?/\\]/g, ' ').trim() || 'Sheet' + (idx + 1);
+      let name = base.slice(0, 31);
+      let n = 2;
+      while (usedNames.has(name)) {
+        const suffix = ' (' + n++ + ')';
+        name = base.slice(0, 31 - suffix.length) + suffix;
+      }
+      usedNames.add(name);
+      entry.sheetName = name;
+    });
+    const overrides = sheetTabs.map((_, idx) =>
+      `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join('');
+    const sheetsXml = sheetTabs.map((entry, idx) =>
+      `<sheet name="${xmlEscape(entry.sheetName)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
+    ).join('');
+    const relsXml = sheetTabs.map((_, idx) =>
+      `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+    ).join('') +
+      `<Relationship Id="rId${sheetTabs.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`;
     const files = [
       { name: '[Content_Types].xml', content:
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -4949,7 +5823,7 @@
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
         '<Default Extension="xml" ContentType="application/xml"/>' +
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        overrides +
         '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
         '</Types>' },
       { name: '_rels/.rels', content:
@@ -4961,13 +5835,12 @@
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-        `<sheets><sheet name="${xmlEscape(sheetName)}" sheetId="1" r:id="rId1"/></sheets>` +
+        `<sheets>${sheetsXml}</sheets>` +
         '<calcPr fullCalcOnLoad="1"/></workbook>' },
       { name: 'xl/_rels/workbook.xml.rels', content:
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        relsXml +
         '</Relationships>' },
       { name: 'xl/styles.xml', content:
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -4984,7 +5857,10 @@
         '</cellXfs>' +
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
         '</styleSheet>' },
-      { name: 'xl/worksheets/sheet1.xml', content: buildXlsxSheetXml(rows, tab) }
+      ...sheetTabs.map((entry, idx) => ({
+        name: `xl/worksheets/sheet${idx + 1}.xml`,
+        content: buildXlsxSheetXml(entry.rows, entry.tab)
+      }))
     ];
     const blob = await createZipBlob(files);
     return new Blob([blob],
