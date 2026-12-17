@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17f';
+  const APP_VERSION = '2026-12-17g';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -2759,52 +2759,194 @@
     return { html: `<span class="sheet-filter-btns">${btns.join('')}</span>`, count: btns.length };
   }
 
+  // ==========================================
+  // 表の仮想化：全行・全列から表示行・列（フィルタ適用後）を求め、
+  // スクロール位置の周辺だけをDOMに描く。行数・列数の表示上限はない。
+  // ==========================================
+  let sheetVirtAnchor = { top: 0, left: 0 };
+  let sheetVirtLayout = null;
+  function computeSheetLayout() {
+    // 全行・全列にフィルタを適用する。条件は先に展開して高速化する
+    const freeze = sheetFreeze();
+    const segments = sheetFilterSegments();
+    const rowSegs = segments.filter((seg) => seg.axis === 'row')
+      .map((seg) => ({ header: seg.header,
+        criteria: Object.entries(seg.criteria || {}).filter(([, q]) => q) }));
+    const colSegs = segments.filter((seg) => seg.axis === 'col')
+      .map((seg) => ({ header: seg.header,
+        criteria: Object.entries(seg.criteria || {}).filter(([, q]) => q) }));
+    const partial = sheetFilterOn()
+      ? Object.entries(sheetFilters()).filter(([, q]) => q) : [];
+    const headerFixed = sheetHeaderFixed && sheetHeaderFixed.checked;
+    const rowHidden = (r) => {
+      if (r < freeze.rows) return false;
+      for (const seg of rowSegs) {
+        if (r <= seg.header) continue;
+        for (const [c, q] of seg.criteria) {
+          if (!segCriteriaMatch(sheetDisplayValue(r, Number(c)), q)) return true;
+        }
+      }
+      if (partial.length && !(r === 0 && headerFixed)) {
+        for (const [c, q] of partial) {
+          if (!String(sheetDisplayValue(r, Number(c))).toLowerCase()
+            .includes(String(q).toLowerCase())) return true;
+        }
+      }
+      return false;
+    };
+    const colHidden = (c) => {
+      if (c < freeze.cols) return false;
+      for (const seg of colSegs) {
+        if (c <= seg.header) continue;
+        for (const [r, q] of seg.criteria) {
+          if (!segCriteriaMatch(sheetDisplayValue(Number(r), c), q)) return true;
+        }
+      }
+      return false;
+    };
+    const visibleRows = [];
+    const rowOffsets = [];
+    let y = 0;
+    for (let r = 0; r < sheet.rows.length; r++) {
+      if (rowHidden(r)) continue;
+      visibleRows.push(r);
+      rowOffsets.push(y);
+      y += sheetRowHeight(r) || SHEET_DEFAULT_ROW_H;
+    }
+    const visibleCols = [];
+    const colOffsets = [];
+    let x = 42;
+    for (let c = 0; c < sheet.cols; c++) {
+      if (colHidden(c)) continue;
+      visibleCols.push(c);
+      colOffsets.push(x);
+      x += sheetColWidth(c);
+    }
+    return { visibleRows, rowOffsets, totalHeight: y,
+      visibleCols, colOffsets, totalWidth: x };
+  }
+  function virtWindow(offsets, sizes, viewStart, viewEnd) {
+    // offsets[i]..offsets[i]+sizes[i] が [viewStart, viewEnd] と重なる範囲
+    let lo = 0;
+    let hi = offsets.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (offsets[mid] + sizes[mid] < viewStart) lo = mid + 1;
+      else hi = mid;
+    }
+    const start = lo;
+    let end = start;
+    while (end < offsets.length && offsets[end] < viewEnd) end++;
+    return { start, end: Math.max(end, Math.min(start + 1, offsets.length)) };
+  }
   function renderSheet() {
     if (!sheet) return;
     // フィルタで選択行が隠れたら、表示行へ寄せてから描く
     sheet.selR = nearestVisibleSheetRow(sheet.selR);
     sheet.selC = nearestVisibleSheetCol(sheet.selC);
-    const renderRows = Math.min(sheet.rows.length, SHEET_MAX_RENDER_ROWS);
-    const renderCols = Math.min(sheet.cols, SHEET_MAX_RENDER_COLS);
-    let html = '<colgroup><col style="width:42px" />';
-    for (let c = 0; c < renderCols; c++) { if (sheetColHidden(c)) continue; html += `<col data-col="${c}" style="width:${sheetColWidth(c)}px" />`; }
+    const layout = computeSheetLayout();
+    sheetVirtLayout = layout;
+    const { visibleRows, rowOffsets, visibleCols, colOffsets } = layout;
     const freeze = sheetFreeze();
-    const colLeft = [42];
-    for (let c = 0; c < renderCols; c++) colLeft.push(colLeft[c] + sheetColWidth(c));
-    const rowTop = [sheetFilterOn() ? 57 : 26];
-    for (let r = 0; r < renderRows; r++) rowTop.push(rowTop[r] + (sheetRowHeight(r) || SHEET_DEFAULT_ROW_H));
-    html += '</colgroup><thead><tr><th class="sheet-corner"></th>';
-    for (let c = 0; c < renderCols; c++) {
-      if (sheetColHidden(c)) continue;
-      const frozen = c < freeze.cols;
-      html += `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}${frozen ? ' sheet-frozen-head' : ''}"${frozen ? ` style="left:${colLeft[c]}px"` : ''}>${colName(c)}</th>`;
+    const zoom = parseFloat(sheetTable.style.zoom) || 1;
+    const viewTop = sheetScroll.scrollTop / zoom;
+    const viewLeft = sheetScroll.scrollLeft / zoom;
+    const viewH = sheetScroll.clientHeight / zoom || 600;
+    const viewW = sheetScroll.clientWidth / zoom || 400;
+    const rowSizes = visibleRows.map((r) => sheetRowHeight(r) || SHEET_DEFAULT_ROW_H);
+    const colSizes = visibleCols.map((c) => sheetColWidth(c));
+    const rowWin = virtWindow(rowOffsets, rowSizes, viewTop - 900, viewTop + viewH + 900);
+    const colWin = virtWindow(colOffsets, colSizes, viewLeft - 600, viewLeft + viewW + 600);
+    // 枠固定行・列はウィンドウ外でも常に描く
+    const frozenRowIdx = visibleRows
+      .map((r, idx) => (r < freeze.rows ? idx : -1)).filter((idx) => idx >= 0);
+    const frozenColIdx = visibleCols
+      .map((c, idx) => (c < freeze.cols ? idx : -1)).filter((idx) => idx >= 0);
+    const winRowIdx = [];
+    for (let idx = rowWin.start; idx < rowWin.end; idx++) {
+      if (visibleRows[idx] >= freeze.rows) winRowIdx.push(idx);
     }
+    const winColIdx = [];
+    for (let idx = colWin.start; idx < colWin.end; idx++) {
+      if (visibleCols[idx] >= freeze.cols) winColIdx.push(idx);
+    }
+    const renderColIdx = [...frozenColIdx, ...winColIdx];
+    const firstWinCol = winColIdx.length ? winColIdx[0] : visibleCols.length;
+    const lastWinCol = winColIdx.length ? winColIdx[winColIdx.length - 1] : -1;
+    const frozenColsWidth = frozenColIdx.reduce((sum, idx) => sum + colSizes[idx], 0);
+    const leftSpacerW = winColIdx.length
+      ? Math.max(0, colOffsets[firstWinCol] - 42 - frozenColsWidth) : 0;
+    const rightSpacerW = winColIdx.length
+      ? Math.max(0, layout.totalWidth - (colOffsets[lastWinCol] + colSizes[lastWinCol])) : 0;
+    const firstWinRow = winRowIdx.length ? winRowIdx[0] : visibleRows.length;
+    const lastWinRow = winRowIdx.length ? winRowIdx[winRowIdx.length - 1] : -1;
+    const topSpacerH = winRowIdx.length ? rowOffsets[firstWinRow] -
+      frozenRowIdx.reduce((sum, idx) => sum + rowSizes[idx], 0) : 0;
+    const bottomSpacerH = winRowIdx.length
+      ? Math.max(0, layout.totalHeight - (rowOffsets[lastWinRow] + rowSizes[lastWinRow])) : 0;
+    const colLeftOf = (c) => {
+      const idx = visibleCols.indexOf(c);
+      return idx >= 0 ? colOffsets[idx] : 42;
+    };
+    const headerH = sheetFilterOn() ? 57 : 26;
+    const frozenRowTopOf = (r) => headerH + visibleRows
+      .filter((vr) => vr < r && vr < freeze.rows)
+      .reduce((sum, vr) => sum + (sheetRowHeight(vr) || SHEET_DEFAULT_ROW_H), 0);
+
+    let html = '<colgroup><col style="width:42px" />';
+    frozenColIdx.forEach((idx) => {
+      html += `<col data-col="${visibleCols[idx]}" style="width:${colSizes[idx]}px" />`;
+    });
+    if (leftSpacerW > 0) html += `<col style="width:${leftSpacerW}px" />`;
+    winColIdx.forEach((idx) => {
+      html += `<col data-col="${visibleCols[idx]}" style="width:${colSizes[idx]}px" />`;
+    });
+    if (rightSpacerW > 0) html += `<col style="width:${rightSpacerW}px" />`;
+    html += '</colgroup><thead><tr><th class="sheet-corner"></th>';
+    const headCell = (idx) => {
+      const c = visibleCols[idx];
+      const frozen = c < freeze.cols;
+      return `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}${frozen ? ' sheet-frozen-head' : ''}"${frozen ? ` style="left:${colLeftOf(c)}px"` : ''}>${colName(c)}</th>`;
+    };
+    frozenColIdx.forEach((idx) => { html += headCell(idx); });
+    if (leftSpacerW > 0) html += '<th class="sheet-spacer"></th>';
+    winColIdx.forEach((idx) => { html += headCell(idx); });
+    if (rightSpacerW > 0) html += '<th class="sheet-spacer"></th>';
     html += '</tr>';
     const filters = sheetFilters();
     const filterOn = sheetFilterOn();
     if (filterOn) {
       html += '<tr class="sheet-filter-row"><th class="sheet-corner"></th>';
-      for (let c = 0; c < renderCols; c++) {
-        if (sheetColHidden(c)) continue;
-        html += `<th><input class="sheet-filter-input" data-filter-col="${c}" value="${escapeHtml(filters[c] || '')}" placeholder="絞込" /></th>`;
-      }
+      const filterCell = (idx) => {
+        const c = visibleCols[idx];
+        return `<th><input class="sheet-filter-input" data-filter-col="${c}" value="${escapeHtml(filters[c] || '')}" placeholder="絞込" /></th>`;
+      };
+      frozenColIdx.forEach((idx) => { html += filterCell(idx); });
+      if (leftSpacerW > 0) html += '<th class="sheet-spacer"></th>';
+      winColIdx.forEach((idx) => { html += filterCell(idx); });
+      if (rightSpacerW > 0) html += '<th class="sheet-spacer"></th>';
       html += '</tr>';
     }
     html += '</thead><tbody>';
-    // 動的配列（FILTER等）のスピル表示：空セルへ結果を流し込み、塞がっていれば #SPILL!
+    // 動的配列（FILTER等）のスピル表示。ウィンドウ上方から流れ込む分も拾う
     const spillMap = new Map();
     const spillBlocked = new Set();
-    for (let r = 0; r < renderRows; r++) {
-      for (let c = 0; c < renderCols; c++) {
+    const spillRowIdx = [...frozenRowIdx,
+      ...visibleRows.map((_, idx) => idx)
+        .filter((idx) => idx >= Math.max(0, rowWin.start - 100) && idx < rowWin.end)];
+    spillRowIdx.forEach((idx) => {
+      const r = visibleRows[idx];
+      renderColIdx.forEach((cIdx) => {
+        const c = visibleCols[cIdx];
         const raw = sheet.rows[r] && sheet.rows[r][c];
         if (!isSheetFormulaText(raw) ||
-            !/\b(FILTER|UNIQUE|SORT|TRANSPOSE|XLOOKUP)\s*\(/i.test(raw)) continue;
+            !/\b(FILTER|UNIQUE|SORT|TRANSPOSE|XLOOKUP)\s*\(/i.test(raw)) return;
         let result;
         try {
           result = evalSheetFormula(raw.slice(1),
             new Set([sheet.tabId + ':' + r + ',' + c]));
-        } catch (_) { continue; }
-        if (!result || !result.__array) continue;
+        } catch (_) { return; }
+        if (!result || !result.__array) return;
         const grid = result.__array;
         let blocked = false;
         for (let dr = 0; dr < grid.length && !blocked; dr++) {
@@ -2819,46 +2961,68 @@
             }
           }
         }
-        if (blocked) { spillBlocked.add(r + ',' + c); continue; }
+        if (blocked) { spillBlocked.add(r + ',' + c); return; }
         grid.forEach((row, dr) => row.forEach((v, dc) => {
           if (dr === 0 && dc === 0) return;
           spillMap.set((r + dr) + ',' + (c + dc), formatSheetNumber(v));
         }));
-      }
-    }
-    for (let r = 0; r < renderRows; r++) {
+      });
+    });
+    const cellHtml = (r, c) => {
+      const v = spillBlocked.has(r + ',' + c) ? '#SPILL!'
+        : spillMap.has(r + ',' + c) ? spillMap.get(r + ',' + c)
+        : sheetDisplayValue(r, c);
+      const num = String(v).trim() !== '' && Number.isFinite(Number(String(v).replace(/,/g, '')));
+      const frozenCol = c < freeze.cols;
+      const frozenRow = r < freeze.rows;
+      const fbtn = sheetFilterButtonsHtml(r, c);
+      const cls = [
+        fbtn.count ? `sheet-filter-head-${fbtn.count}` : '',
+        r === sheet.selR && c === sheet.selC ? 'sheet-selected' : '',
+        sheetRange && r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2 ? 'sheet-in-range' : '',
+        spillMap.has(r + ',' + c) ? 'sheet-spilled' : '',
+        frozenCol ? 'sheet-frozen-col' : '',
+        frozenRow ? 'sheet-frozen-row' : '',
+        frozenCol && c === freeze.cols - 1 ? 'sheet-frozen-edge-r' : '',
+        frozenRow && r === freeze.rows - 1 ? 'sheet-frozen-edge-b' : ''
+      ].join(' ').trim();
+      const style = (frozenCol ? `left:${colLeftOf(c)}px;` : '') +
+        (frozenRow ? `top:${frozenRowTopOf(r)}px;` : '');
+      return `<td data-r="${r}" data-c="${c}" class="${cls}"${style ? ` style="${style}"` : ''}><span class="sheet-cell${num ? ' sheet-num' : ''}">${escapeHtml(v)}</span>${fbtn.html}</td>`;
+    };
+    const rowHtml = (idx) => {
+      const r = visibleRows[idx];
       const rh = sheetRowHeight(r);
       const frozenRow = r < freeze.rows;
-      if (sheetRowHidden(r)) continue;
-      html += `<tr${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}${frozenRow ? ' sheet-frozen-head' : ''}" data-row="${r}"${frozenRow ? ` style="top:${rowTop[r]}px"` : ''}>${r + 1}</th>`;
-      for (let c = 0; c < renderCols; c++) {
-        if (sheetColHidden(c)) continue;
-        const v = spillBlocked.has(r + ',' + c) ? '#SPILL!'
-          : spillMap.has(r + ',' + c) ? spillMap.get(r + ',' + c)
-          : sheetDisplayValue(r, c);
-        const num = String(v).trim() !== '' && Number.isFinite(Number(String(v).replace(/,/g, '')));
-        const frozenCol = c < freeze.cols;
-        const fbtn = sheetFilterButtonsHtml(r, c);
-        const cls = [
-          fbtn.count ? `sheet-filter-head-${fbtn.count}` : '',
-          r === sheet.selR && c === sheet.selC ? 'sheet-selected' : '',
-          sheetRange && r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2 ? 'sheet-in-range' : '',
-          spillMap.has(r + ',' + c) ? 'sheet-spilled' : '',
-          frozenCol ? 'sheet-frozen-col' : '',
-          frozenRow ? 'sheet-frozen-row' : '',
-          frozenCol && c === freeze.cols - 1 ? 'sheet-frozen-edge-r' : '',
-          frozenRow && r === freeze.rows - 1 ? 'sheet-frozen-edge-b' : ''
-        ].join(' ').trim();
-        const style = (frozenCol ? `left:${colLeft[c]}px;` : '') + (frozenRow ? `top:${rowTop[r]}px;` : '');
-        html += `<td data-r="${r}" data-c="${c}" class="${cls}"${style ? ` style="${style}"` : ''}><span class="sheet-cell${num ? ' sheet-num' : ''}">${escapeHtml(v)}</span>${fbtn.html}</td>`;
-      }
-      html += '</tr>';
+      let out = `<tr class="${idx % 2 ? 'sheet-row-even' : ''}"${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}${frozenRow ? ' sheet-frozen-head' : ''}" data-row="${r}"${frozenRow ? ` style="top:${frozenRowTopOf(r)}px"` : ''}>${r + 1}</th>`;
+      frozenColIdx.forEach((cIdx) => { out += cellHtml(r, visibleCols[cIdx]); });
+      if (leftSpacerW > 0) out += '<td class="sheet-spacer"></td>';
+      winColIdx.forEach((cIdx) => { out += cellHtml(r, visibleCols[cIdx]); });
+      if (rightSpacerW > 0) out += '<td class="sheet-spacer"></td>';
+      return out + '</tr>';
+    };
+    const spacerCols = renderColIdx.length +
+      (leftSpacerW > 0 ? 1 : 0) + (rightSpacerW > 0 ? 1 : 0);
+    frozenRowIdx.forEach((idx) => { html += rowHtml(idx); });
+    if (topSpacerH > 0) {
+      html += `<tr class="sheet-spacer-row" style="height:${topSpacerH}px"><th class="sheet-spacer"></th><td class="sheet-spacer" colspan="${spacerCols}"></td></tr>`;
+    }
+    winRowIdx.forEach((idx) => { html += rowHtml(idx); });
+    if (bottomSpacerH > 0) {
+      html += `<tr class="sheet-spacer-row" style="height:${bottomSpacerH}px"><th class="sheet-spacer"></th><td class="sheet-spacer" colspan="${spacerCols}"></td></tr>`;
     }
     html += '</tbody>';
+    const savedTop = sheetScroll.scrollTop;
+    const savedLeft = sheetScroll.scrollLeft;
     sheetTable.innerHTML = html;
     applySheetZoom();
-    const capped = sheet.rows.length > renderRows || sheet.cols > renderCols;
-    sheetInfo.textContent = `${sheet.rows.length}行×${sheet.cols}列${sheet.delim === '\t' ? ' TSV' : ' CSV'}${capped ? `（表示は${renderRows}行×${renderCols}列まで）` : ''}`;
+    if (sheetScroll.scrollTop !== savedTop) sheetScroll.scrollTop = savedTop;
+    if (sheetScroll.scrollLeft !== savedLeft) sheetScroll.scrollLeft = savedLeft;
+    sheetVirtAnchor = { top: sheetScroll.scrollTop, left: sheetScroll.scrollLeft };
+    const filtered = visibleRows.length !== sheet.rows.length ||
+      visibleCols.length !== sheet.cols;
+    sheetInfo.textContent = `${sheet.rows.length}行×${sheet.cols}列${sheet.delim === '\t' ? ' TSV' : ' CSV'}` +
+      (filtered ? `（表示 ${visibleRows.length}行×${visibleCols.length}列）` : '');
     const sgb = document.getElementById('sheetSegFilterBtn');
     if (sgb) sgb.classList.toggle('active', sheetFilterSegments().length > 0);
     const flb = document.getElementById('sheetFilterBtn');
@@ -2868,6 +3032,25 @@
     updateSheetFormulaBar();
     renderAutofillHandle();
   }
+  // スクロールでウィンドウがずれたら描き直す（編集中は壊さない）
+  let sheetVirtScrollQueued = false;
+  sheetScroll.addEventListener('scroll', () => {
+    if (!sheet || sheetVirtScrollQueued) return;
+    if (Math.abs(sheetScroll.scrollTop - sheetVirtAnchor.top) < 400 &&
+        Math.abs(sheetScroll.scrollLeft - sheetVirtAnchor.left) < 300) return;
+    sheetVirtScrollQueued = true;
+    requestAnimationFrame(() => {
+      sheetVirtScrollQueued = false;
+      if (!sheet) return;
+      if (sheetTable.querySelector('.sheet-cell-input')) return;
+      renderSheet();
+      if (formulaPick &&
+          formulaPick.endR !== undefined) {
+        applyFormulaPick(formulaPick.endR, formulaPick.endC);
+      }
+      if (sheetAutofillDrag) paintAutofillPreview(sheetAutofillDrag.target);
+    });
+  });
   function updateSheetFormulaBar() {
     if (!sheet) return;
     sheetCellRef.textContent = colName(sheet.selC) + (sheet.selR + 1);
@@ -2881,7 +3064,23 @@
     sheet.selC = nearestVisibleSheetCol(c);
     sheetTable.querySelectorAll('.sheet-selected').forEach((el) => el.classList.remove('sheet-selected'));
     sheetTable.querySelectorAll('.sheet-head-active').forEach((el) => el.classList.remove('sheet-head-active'));
-    const td = sheetTable.querySelector(`td[data-r="${sheet.selR}"][data-c="${sheet.selC}"]`);
+    let td = sheetTable.querySelector(`td[data-r="${sheet.selR}"][data-c="${sheet.selC}"]`);
+    if (!td && scroll && sheetVirtLayout) {
+      const layout = sheetVirtLayout;
+      const rIdx = layout.visibleRows.indexOf(sheet.selR);
+      const cIdx = layout.visibleCols.indexOf(sheet.selC);
+      const zoom = parseFloat(sheetTable.style.zoom) || 1;
+      if (rIdx >= 0) {
+        sheetScroll.scrollTop = Math.max(0,
+          (layout.rowOffsets[rIdx] - sheetScroll.clientHeight / zoom / 2) * zoom);
+      }
+      if (cIdx >= 0) {
+        sheetScroll.scrollLeft = Math.max(0,
+          (layout.colOffsets[cIdx] - sheetScroll.clientWidth / zoom / 2) * zoom);
+      }
+      renderSheet();
+      td = sheetTable.querySelector(`td[data-r="${sheet.selR}"][data-c="${sheet.selC}"]`);
+    }
     if (td) {
       td.classList.add('sheet-selected');
       if (scroll) td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
