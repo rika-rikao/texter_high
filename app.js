@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17g';
+  const APP_VERSION = '2026-12-17h';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -1511,8 +1511,6 @@
   // 5b. 表計算表示（CSV/TSV）
   // テキスト（editor.value）が正本。表の編集は即座にCSV/TSVへ直列化して戻す。
   // ==========================================
-  const SHEET_MAX_RENDER_ROWS = 2000;
-  const SHEET_MAX_RENDER_COLS = 100;
   let sheet = null; // { tabId, delim, rows, cols, selR, selC, trailingNewline }
 
   function sheetDelimiterForTab(tab) {
@@ -2855,8 +2853,13 @@
     const viewW = sheetScroll.clientWidth / zoom || 400;
     const rowSizes = visibleRows.map((r) => sheetRowHeight(r) || SHEET_DEFAULT_ROW_H);
     const colSizes = visibleCols.map((c) => sheetColWidth(c));
-    const rowWin = virtWindow(rowOffsets, rowSizes, viewTop - 900, viewTop + viewH + 900);
-    const colWin = virtWindow(colOffsets, colSizes, viewLeft - 600, viewLeft + viewW + 600);
+    // スクロール位置が表の推定サイズを超えている場合（大きい表から小さい表へ
+    // 切り替えた直後、折返しで実高が推定より大きい行の末尾など）は、
+    // ウィンドウ計算用に末尾へ寄せる。寄せないと描画範囲が空になり表が消える
+    const effTop = Math.min(viewTop, Math.max(0, layout.totalHeight - viewH));
+    const effLeft = Math.min(viewLeft, Math.max(0, layout.totalWidth - viewW));
+    const rowWin = virtWindow(rowOffsets, rowSizes, effTop - 900, effTop + viewH + 900);
+    const colWin = virtWindow(colOffsets, colSizes, effLeft - 600, effLeft + viewW + 600);
     // 枠固定行・列はウィンドウ外でも常に描く
     const frozenRowIdx = visibleRows
       .map((r, idx) => (r < freeze.rows ? idx : -1)).filter((idx) => idx >= 0);
