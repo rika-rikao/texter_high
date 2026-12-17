@@ -1612,3 +1612,12 @@ body.sheet-formula-picking .sheet-text-btn { display: none; }
 body.sheet-autofilling .sheet-scroll { touch-action: none; }
 
 .sheet-table td.sheet-spilled { color: var(--text-secondary); font-style: italic; }
+
+.sheet-table td.sheet-spacer, .sheet-table th.sheet-spacer {
+  border: none; background: transparent; padding: 0;
+}
+.sheet-table tr.sheet-spacer-row td, .sheet-table tr.sheet-spacer-row th {
+  border: none; background: transparent; padding: 0;
+}
+.sheet-table tr.sheet-row-even td { background: var(--bg-secondary); }
+.sheet-table tr.sheet-row-even td.sheet-spacer { background: transparent; }
