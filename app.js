@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-18a';
+  const APP_VERSION = '2026-12-18b';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -5184,6 +5184,122 @@
     }
   }
 
+  // 編集メニュー：切り取り／コピー／貼り付け／削除
+  // テキスト表示では選択範囲（選択ロック中はロック範囲）、
+  // 表計算表示では選択セル／範囲（TSV形式）を対象にする。
+  function currentEditRange() {
+    const locked = getLockedRange();
+    if (locked) return { start: locked.start, end: locked.end };
+    return { start: editor.selectionStart, end: editor.selectionEnd };
+  }
+  function replaceEditorRange(start, end, text) {
+    pushUndoSnapshot(true);
+    editor.value = editor.value.slice(0, start) + text + editor.value.slice(end);
+    const caret = start + text.length;
+    editor.focus();
+    editor.setSelectionRange(caret, caret);
+    if (isSelectLocked) { selectAnchor = caret; selectFocus = caret; }
+    renderHighlight();
+    updateStatusBar();
+    scheduleSave();
+    if (isManuscript) renderManuscript();
+  }
+  async function writeClipboardText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (err) {}
+      ta.remove();
+      return ok;
+    }
+  }
+  function sheetSelectionBounds() {
+    if (sheetRange) return sheetRange;
+    return { r1: sheet.selR, c1: sheet.selC, r2: sheet.selR, c2: sheet.selC };
+  }
+  function sheetSelectionText() {
+    const b = sheetSelectionBounds();
+    const rows = [];
+    for (let r = b.r1; r <= b.r2; r++) {
+      const cells = [];
+      for (let c = b.c1; c <= b.c2; c++) cells.push(sheet.rows[r]?.[c] ?? '');
+      rows.push(cells.join('\t'));
+    }
+    return rows.join('\n');
+  }
+  function clearSheetSelection() {
+    const b = sheetSelectionBounds();
+    pushUndoSnapshot(true);
+    for (let r = b.r1; r <= b.r2; r++) {
+      for (let c = b.c1; c <= b.c2; c++) {
+        if (sheet.rows[r]) sheet.rows[r][c] = '';
+      }
+    }
+    commitSheetToText();
+    renderSheet();
+  }
+  async function editCopy(cut) {
+    if (isTableMode() && sheet) {
+      const ok = await writeClipboardText(sheetSelectionText());
+      if (!ok) { showToast('コピーできませんでした'); return; }
+      if (cut) clearSheetSelection();
+      showToast(cut ? '切り取りました' : 'コピーしました');
+      return;
+    }
+    const { start, end } = currentEditRange();
+    if (end <= start) { showToast('選択範囲がありません'); return; }
+    const ok = await writeClipboardText(editor.value.slice(start, end));
+    if (!ok) { showToast('コピーできませんでした'); return; }
+    if (cut) replaceEditorRange(start, end, '');
+    else { editor.focus(); editor.setSelectionRange(start, end); }
+    showToast(cut ? '切り取りました' : 'コピーしました');
+  }
+  async function editPaste() {
+    let text = '';
+    try {
+      text = await navigator.clipboard.readText();
+    } catch (e) {
+      showToast('貼り付けできませんでした（長押しメニューから貼り付けてください）');
+      return;
+    }
+    if (!text) { showToast('クリップボードが空です'); return; }
+    if (isTableMode() && sheet) {
+      const rows = text.replace(/\r\n?/g, '\n').replace(/\n$/, '')
+        .split('\n').map((line) => line.split('\t'));
+      ensureSheetSize(sheet.selR + rows.length, sheet.selC + Math.max(...rows.map((r) => r.length)));
+      pushUndoSnapshot(true);
+      rows.forEach((cells, dr) => cells.forEach((value, dc) => {
+        sheet.rows[sheet.selR + dr][sheet.selC + dc] = value;
+      }));
+      commitSheetToText();
+      renderSheet();
+      showToast('貼り付けました');
+      return;
+    }
+    const { start, end } = currentEditRange();
+    replaceEditorRange(start, end, text);
+    showToast('貼り付けました');
+  }
+  function editDelete() {
+    if (isTableMode() && sheet) {
+      clearSheetSelection();
+      showToast('削除しました');
+      return;
+    }
+    const { start, end } = currentEditRange();
+    if (end <= start) { showToast('選択範囲がありません'); return; }
+    replaceEditorRange(start, end, '');
+    showToast('削除しました');
+  }
+
   function selectAllText() {
     editor.setSelectionRange(0, editor.value.length, 'forward');
     if (isSelectLocked) {
@@ -7530,6 +7646,10 @@
       case 'closeTab': closeTab(activeTabId); break;
       case 'undo': performUndo(); break;
       case 'redo': performRedo(); break;
+      case 'cut': editCopy(true); break;
+      case 'copy': editCopy(false); break;
+      case 'paste': editPaste(); break;
+      case 'deleteSelection': editDelete(); break;
       case 'selectAll': selectAllText(); break;
       case 'selectLock': toggleSelectLock(); break;
       case 'search': btnSearchToggle.click(); break;
