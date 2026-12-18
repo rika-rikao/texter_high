@@ -1527,7 +1527,13 @@ body.manuscript-mode .line-gutter, body.manuscript-mode .fast-scroll-track { dis
   cursor: pointer; overflow: hidden;
 }
 .ms-cell.ms-mark { color: #b3543f; font-size: 12px; }
+/* 選択範囲は薄い塗りだけ、枠はカーソル位置の1マスだけ */
+.ms-cell.ms-selected { background: rgba(90,140,255,0.28); }
+/* IME変換中：下線（縦書きでは右側の線）と薄い塗りで未確定と分かるようにする */
+.ms-cell.ms-composing { background: rgba(255,193,7,0.35); box-shadow: inset -2px 0 0 #b3543f; }
+.ms-page.ms-horizontal .ms-cell.ms-composing { box-shadow: inset 0 -2px 0 #b3543f; }
 .ms-cell.ms-caret { background: rgba(179,84,63,0.22); outline: 2px solid #b3543f; outline-offset: -2px; }
+.ms-cell.ms-composing.ms-caret { background: rgba(255,193,7,0.45); }
 .ms-page-num {
   position: absolute; bottom: 2px; left: 0; right: 0; text-align: center;
   font-size: 11px; color: #8a5a4a; direction: ltr;

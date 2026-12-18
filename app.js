@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-18b';
+  const APP_VERSION = '2026-12-18c';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -1264,6 +1264,36 @@
     Number(localStorage.getItem('jota_pwa_ms_lines')) || 20));
   let msVertical = localStorage.getItem('jota_pwa_ms_vertical') !== '0';
   const MS_NO_LINE_START = '、。）」』】〕〉》・ー…‥？！?!っゃゅょぁぃぅぇぉッャュョァィゥェォヵヶ';
+  // IME変換中の文字列も原稿用紙にそのまま出す。editor.value には変換中文字列が
+  // 入っているが、通常の input 処理は変換確定まで描画を止めるため、範囲を別に持つ。
+  let compositionStart = null;
+  let compositionText = '';
+  function noteComposition(data) {
+    if (compositionStart === null) {
+      compositionStart = editor.selectionStart === editor.selectionEnd && typeof data === 'string'
+        ? Math.max(0, editor.selectionEnd - data.length)
+        : editor.selectionStart;
+    }
+    if (typeof data === 'string') compositionText = data;
+  }
+  function currentCompositionRange() {
+    if (!isComposing) return null;
+    if (compositionStart !== null) {
+      // IMEによっては変換範囲が選択範囲として返る。その場合はそちらを正とする。
+      if (editor.selectionStart === compositionStart && editor.selectionEnd > editor.selectionStart) {
+        return { start: compositionStart, end: editor.selectionEnd };
+      }
+      let end = compositionStart + compositionText.length;
+      if (editor.selectionStart >= compositionStart) {
+        end = Math.max(end, editor.selectionEnd);
+      }
+      return { start: compositionStart, end };
+    }
+    if (editor.selectionEnd > editor.selectionStart) {
+      return { start: editor.selectionStart, end: editor.selectionEnd };
+    }
+    return null;
+  }
   function setManuscript(on) {
     // 表計算表示中は原稿用紙の置き場所（エディタ側）が隠れているので、先にテキスト表示へ戻す
     if (on && isTableMode()) setTableView(false);
@@ -1280,13 +1310,9 @@
     if (lines) lines.value = msLinesPerPage;
     if (dir) dir.textContent = msVertical ? '縦書き' : '横書き';
   }
-  function renderManuscript() {
-    const view = document.getElementById('manuscriptView');
-    if (!view || !isManuscript) return;
-    syncManuscriptBar();
-    const text = editor.value;
-    const caret = editor.selectionStart;
-    // 行への割り付け（改行で次の行、行頭禁則は前マスへぶら下げ）
+  // テキストを原稿用紙の行（縦書きでは列）へ割り付ける。
+  // 改行で次の行へ進み、行頭禁則は前マスへぶら下げる。
+  function manuscriptLayout(text) {
     const lines = [[]];
     let line = lines[0];
     // サロゲートペア（𠮷・絵文字等）を1マスに収めるためコードポイント単位で進む
@@ -1320,6 +1346,80 @@
       nextPos = 0;
       if (!lines[nextLine]) lines.push([]);
     }
+    return { lines, nextLine, nextPos };
+  }
+  // 挿入位置に対応するマスは必ず1つだけ決める。
+  // 文字の直後＝次の文字（または次のマス）の位置として扱い、
+  // 前後の2マスを同時に枠表示しない。
+  function manuscriptCaretCell(layout, caret, textLength) {
+    if (caret >= textLength) return { line: layout.nextLine, row: layout.nextPos };
+    for (let l = 0; l < layout.lines.length; l++) {
+      const cells = layout.lines[l];
+      for (let r = 0; r < cells.length; r++) {
+        const cell = cells[r];
+        if (caret >= cell.index && caret <= cell.endIndex) return { line: l, row: r };
+      }
+    }
+    return { line: layout.nextLine, row: layout.nextPos };
+  }
+  function manuscriptCellSequence(layout, textLength) {
+    const seq = [];
+    layout.lines.forEach((cells, l) => {
+      cells.forEach((cell, r) => seq.push({ line: l, row: r, index: cell.index }));
+    });
+    seq.push({ line: layout.nextLine, row: layout.nextPos, index: textLength });
+    return seq;
+  }
+  // 原稿用紙の見た目どおりの移動先。
+  // 縦書き：上下＝前後のマス、左＝次の列、右＝前の列（同じ段）。
+  // 横書き：左右＝前後のマス、下＝次の行、上＝前の行（同じ桁）。
+  function manuscriptVisualTarget(current, visual) {
+    const text = editor.value;
+    const layout = manuscriptLayout(text);
+    const pos = manuscriptCaretCell(layout, current, text.length);
+    if (visual === 'home' || visual === 'end') {
+      const cells = layout.lines[pos.line] || [];
+      if (!cells.length) return text.length;
+      return visual === 'home' ? cells[0].index : cells[cells.length - 1].endIndex + 1;
+    }
+    const charDelta = msVertical
+      ? (visual === 'down' ? 1 : visual === 'up' ? -1 : 0)
+      : (visual === 'right' ? 1 : visual === 'left' ? -1 : 0);
+    if (charDelta !== 0) {
+      const seq = manuscriptCellSequence(layout, text.length);
+      const at = seq.findIndex((s) => s.line === pos.line && s.row === pos.row);
+      const next = seq[Math.max(0, Math.min(seq.length - 1, at + charDelta))];
+      return next ? next.index : current;
+    }
+    const lineDelta = msVertical
+      ? (visual === 'left' ? 1 : visual === 'right' ? -1 : 0)
+      : (visual === 'down' ? 1 : visual === 'up' ? -1 : 0);
+    if (lineDelta !== 0) {
+      const targetLine = pos.line + lineDelta;
+      if (targetLine < 0 || targetLine >= layout.lines.length) return current;
+      const cells = layout.lines[targetLine] || [];
+      if (cells[pos.row]) return cells[pos.row].index;
+      if (cells.length) return cells[cells.length - 1].index;
+      return text.length;
+    }
+    return current;
+  }
+  function renderManuscript() {
+    const view = document.getElementById('manuscriptView');
+    if (!view || !isManuscript) return;
+    syncManuscriptBar();
+    const text = editor.value;
+    const layout = manuscriptLayout(text);
+    const { lines, nextLine, nextPos } = layout;
+    const comp = currentCompositionRange();
+    const locked = isSelectLocked && selectAnchor !== null && selectFocus !== null
+      ? { start: Math.min(selectAnchor, selectFocus), end: Math.max(selectAnchor, selectFocus) }
+      : null;
+    const selRange = locked || { start: editor.selectionStart, end: editor.selectionEnd };
+    const focus = comp ? comp.end
+      : locked ? selectFocus
+      : editor.selectionDirection === 'backward' ? editor.selectionStart : editor.selectionEnd;
+    const caretPos = manuscriptCaretCell(layout, focus, text.length);
     const pages = [];
     for (let p = 0; p < lines.length; p += msLinesPerPage) {
       pages.push(lines.slice(p, p + msLinesPerPage));
@@ -1335,24 +1435,87 @@
         html += '<div class="ms-col">';
         for (let r = 0; r < msCharsPerLine; r++) {
           const cell = cells[r];
+          const isCaret = globalLine === caretPos.line && r === caretPos.row;
           if (!cell) {
             const isNext = globalLine === nextLine && r === nextPos;
             html += isNext
-              ? `<div class="ms-cell ms-next${caret === text.length ? ' ms-caret' : ''}" data-index="${text.length}" title="次のマス（末尾）"></div>`
+              ? `<div class="ms-cell ms-next${isCaret ? ' ms-caret' : ''}" data-index="${text.length}" title="次のマス（末尾）"></div>`
               : '<div class="ms-cell"></div>';
           } else {
-            const isCaret = caret > cell.index && caret <= (cell.endIndex ?? cell.index) + 1 ||
-              (caret === cell.index);
-            html += `<div class="ms-cell${cell.mark ? ' ms-mark' : ''}${isCaret ? ' ms-caret' : ''}" data-index="${cell.index}">${escapeHtml(cell.text)}</div>`;
+            const classes = ['ms-cell'];
+            if (cell.mark) classes.push('ms-mark');
+            if (comp && cell.index < comp.end && cell.endIndex >= comp.start) {
+              classes.push('ms-composing');
+            } else if (selRange.end > selRange.start &&
+                cell.index < selRange.end && cell.endIndex >= selRange.start) {
+              classes.push('ms-selected');
+            }
+            if (isCaret) classes.push('ms-caret');
+            html += `<div class="${classes.join(' ')}" data-index="${cell.index}">${escapeHtml(cell.text)}</div>`;
           }
         }
         html += '</div>';
       }
       html += `<div class="ms-page-num">${pi + 1} / ${pages.length}枚・${charCount}字</div></div>`;
     });
+    // 変換中・入力中の再描画で表示位置を跳ねさせない。
+    // カーソルマスが画面外に出たときだけ追随する。
+    const hadContent = view.childElementCount > 0;
+    const prevTop = view.scrollTop;
+    const prevLeft = view.scrollLeft;
     view.innerHTML = html;
+    if (hadContent) {
+      view.scrollTop = prevTop;
+      view.scrollLeft = prevLeft;
+    }
     const caretEl = view.querySelector('.ms-caret');
-    if (caretEl) caretEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (caretEl) {
+      const vr = view.getBoundingClientRect();
+      const cr = caretEl.getBoundingClientRect();
+      if (cr.top < vr.top || cr.bottom > vr.bottom || cr.left < vr.left || cr.right > vr.right) {
+        caretEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+  }
+  // 選択変更時は原稿全体を作り直さず、枠・選択・変換中の印だけ付け替える。
+  // 作り直すとタップ中のマスが差し替わり、操作が不安定になるため。
+  function updateManuscriptCaretClasses() {
+    const view = document.getElementById('manuscriptView');
+    if (!view || !isManuscript) return;
+    const text = editor.value;
+    const layout = manuscriptLayout(text);
+    const comp = currentCompositionRange();
+    const locked = isSelectLocked && selectAnchor !== null && selectFocus !== null
+      ? { start: Math.min(selectAnchor, selectFocus), end: Math.max(selectAnchor, selectFocus) }
+      : null;
+    const selRange = locked || { start: editor.selectionStart, end: editor.selectionEnd };
+    const focus = comp ? comp.end
+      : locked ? selectFocus
+      : editor.selectionDirection === 'backward' ? editor.selectionStart : editor.selectionEnd;
+    const caretPos = manuscriptCaretCell(layout, focus, text.length);
+    const perPage = msLinesPerPage * msCharsPerLine;
+    let caretEl = null;
+    view.querySelectorAll('.ms-cell').forEach((el, i) => {
+      const page = Math.floor(i / perPage);
+      const within = i % perPage;
+      const globalLine = page * msLinesPerPage + Math.floor(within / msCharsPerLine);
+      const row = within % msCharsPerLine;
+      const cell = (layout.lines[globalLine] || [])[row];
+      const isCaret = globalLine === caretPos.line && row === caretPos.row;
+      el.classList.toggle('ms-caret', isCaret);
+      if (isCaret) caretEl = el;
+      const composing = !!(cell && comp && cell.index < comp.end && cell.endIndex >= comp.start);
+      el.classList.toggle('ms-composing', composing);
+      el.classList.toggle('ms-selected', !composing && !!cell &&
+        selRange.end > selRange.start && cell.index < selRange.end && cell.endIndex >= selRange.start);
+    });
+    if (caretEl) {
+      const vr = view.getBoundingClientRect();
+      const cr = caretEl.getBoundingClientRect();
+      if (cr.top < vr.top || cr.bottom > vr.bottom || cr.left < vr.left || cr.right > vr.right) {
+        caretEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
   }
   sheetTable.addEventListener('input', (e) => {
     const input = e.target.closest('.sheet-filter-input');
@@ -1404,19 +1567,7 @@
   if (sheetHeaderFixed) sheetHeaderFixed.addEventListener('change', () => { if (sheet) renderSheet(); });
   if (isManuscript) document.body.classList.add('manuscript-mode');
   document.addEventListener('selectionchange', () => {
-    if (isManuscript && document.activeElement === editor) {
-      const view = document.getElementById('manuscriptView');
-      view.querySelectorAll('.ms-caret').forEach((el) => el.classList.remove('ms-caret'));
-      const caret = editor.selectionStart;
-      let best = null;
-      view.querySelectorAll('.ms-cell[data-index]').forEach((el) => {
-        if (el.classList.contains('ms-next')) {
-          if (caret === Number(el.dataset.index)) best = el;
-        } else if (Number(el.dataset.index) < caret) best = el;
-        else if (Number(el.dataset.index) === caret && !best) best = el;
-      });
-      if (best) best.classList.add('ms-caret');
-    }
+    if (isManuscript && document.activeElement === editor) updateManuscriptCaretClasses();
   });
 
 
@@ -5095,7 +5246,9 @@
 
     suppressScrollSelection = true;
     if (isVertical) {
-      const approxX = lineIdx * lineHeight;
+      const columns = buildVerticalColumns(text);
+      const colIdx = Math.max(0, columns.findIndex((c) => pos >= c.start && pos <= c.end));
+      const approxX = colIdx * lineHeight;
       const off = verticalOffset();
       if (approxX < off + lineHeight) {
         setVerticalOffset(approxX - lineHeight);
@@ -5114,46 +5267,158 @@
     setTimeout(() => { suppressScrollSelection = false; }, 30);
   }
 
-  function moveCaret(direction, lineStep = 1, preserveScroll = false) {
-    const text = editor.value;
-    const currentFocus = isSelectLocked && selectFocus !== null
+  function currentCaretFocus() {
+    return isSelectLocked && selectFocus !== null
       ? selectFocus
       : (editor.selectionDirection === 'backward' ? editor.selectionStart : editor.selectionEnd);
-
-    let newPos = currentFocus;
-    if (direction === 'left') {
-      newPos = Math.max(0, currentFocus - 1);
-    } else if (direction === 'right') {
-      newPos = Math.min(text.length, currentFocus + 1);
-    } else if (direction === 'up') {
+  }
+  function nextCodePointIndex(text, pos) {
+    if (pos >= text.length) return text.length;
+    return pos + String.fromCodePoint(text.codePointAt(pos)).length;
+  }
+  function prevCodePointIndex(text, pos) {
+    if (pos <= 0) return 0;
+    let p = pos - 1;
+    // サロゲートペアの途中なら先頭まで戻す
+    if (p > 0) {
+      const hi = text.charCodeAt(p - 1);
+      const lo = text.charCodeAt(p);
+      if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) p -= 1;
+    }
+    return p;
+  }
+  // 論理方向（left=前の文字、right=次の文字、up/down=前後の論理行）
+  function logicalCaretTarget(direction, currentFocus, lineStep = 1) {
+    const text = editor.value;
+    if (direction === 'left') return prevCodePointIndex(text, currentFocus);
+    if (direction === 'right') return nextCodePointIndex(text, currentFocus);
+    if (direction === 'up') {
       const { lineIdx, col } = getLineAndCol(text, currentFocus);
-      newPos = lineIdx === 0 ? 0 : getOffsetFromLineCol(text, lineIdx - lineStep, col);
-    } else if (direction === 'down') {
+      return lineIdx === 0 ? 0 : getOffsetFromLineCol(text, lineIdx - lineStep, col);
+    }
+    if (direction === 'down') {
       const { lineIdx, col } = getLineAndCol(text, currentFocus);
       const totalLines = text.split('\n').length;
-      newPos = lineIdx >= totalLines - 1 ? text.length : getOffsetFromLineCol(text, lineIdx + lineStep, col);
-    } else if (direction === 'home') {
+      return lineIdx >= totalLines - 1 ? text.length : getOffsetFromLineCol(text, lineIdx + lineStep, col);
+    }
+    if (direction === 'home') {
       const { lineIdx } = getLineAndCol(text, currentFocus);
-      newPos = getOffsetFromLineCol(text, lineIdx, 0);
-    } else if (direction === 'end') {
+      return getOffsetFromLineCol(text, lineIdx, 0);
+    }
+    if (direction === 'end') {
       const { lineIdx } = getLineAndCol(text, currentFocus);
       const lines = text.split('\n');
-      newPos = getOffsetFromLineCol(text, lineIdx, lines[lineIdx].length);
+      return getOffsetFromLineCol(text, lineIdx, lines[lineIdx].length);
     }
-
+    return currentFocus;
+  }
+  // 縦書き通常表示の列移動。折返しで生じた列も含め、同じ段の隣の列へ移る。
+  // 列容量は表示高さ÷文字サイズ（全角=1em換算）で見積もる。
+  function buildVerticalColumns(text) {
+    const style = getComputedStyle(editor);
+    const fontSize = parseFloat(style.fontSize) || 15;
+    const pad = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const capacity = isWordWrap
+      ? Math.max(1, (editor.clientHeight - pad) / fontSize)
+      : Infinity;
+    const charEm = (ch) => {
+      const cp = ch.codePointAt(0);
+      if (cp < 0x20) return 0;
+      if (cp < 0x7f) return 0.55;
+      if (cp >= 0xff61 && cp <= 0xff9f) return 0.5;
+      return 1;
+    };
+    // 視覚列の一覧（論理行を容量で折る）
+    const columns = [];
+    let lineStart = 0;
+    const logicalLines = text.split('\n');
+    logicalLines.forEach((lineText, li) => {
+      let colStart = lineStart;
+      let used = 0;
+      const positions = [{ index: colStart, offset: 0 }];
+      for (let i = 0; i < lineText.length;) {
+        const ch = String.fromCodePoint(lineText.codePointAt(i));
+        const w = charEm(ch);
+        if (used > 0 && used + w > capacity) {
+          columns.push({ start: colStart, end: lineStart + i, positions: positions.slice() });
+          colStart = lineStart + i;
+          used = 0;
+          positions.length = 0;
+          positions.push({ index: colStart, offset: 0 });
+        }
+        used += w;
+        i += ch.length;
+        positions.push({ index: lineStart + i, offset: used });
+      }
+      columns.push({ start: colStart, end: lineStart + lineText.length, positions: positions.slice() });
+      lineStart += lineText.length + 1;
+    });
+    return columns;
+  }
+  function verticalColumnTarget(currentFocus, delta) {
+    const text = editor.value;
+    const columns = buildVerticalColumns(text);
+    let colIdx = columns.findIndex((c) => currentFocus >= c.start && currentFocus <= c.end);
+    if (colIdx < 0) colIdx = delta > 0 ? columns.length - 1 : 0;
+    const targetIdx = colIdx + delta;
+    if (targetIdx < 0) return 0;
+    if (targetIdx >= columns.length) return text.length;
+    const from = columns[colIdx];
+    let rowOffset = 0;
+    for (const p of from.positions) {
+      if (p.index <= currentFocus) rowOffset = p.offset;
+    }
+    const target = columns[targetIdx];
+    let best = target.positions[0].index;
+    for (const p of target.positions) {
+      if (p.offset <= rowOffset + 0.01) best = p.index;
+      else break;
+    }
+    return best;
+  }
+  // 見た目の方向（画面上の上下左右）から移動先を決める。
+  // 原稿用紙では用紙の向き、通常表示では縦書き設定に従う。
+  function visualCaretTarget(visual, currentFocus) {
+    if (isManuscript) return manuscriptVisualTarget(currentFocus, visual);
+    if (visual === 'home' || visual === 'end') {
+      return logicalCaretTarget(visual, currentFocus);
+    }
+    if (isVertical) {
+      // 縦書き：下＝次の文字、上＝前の文字、左＝次の列、右＝前の列
+      if (visual === 'down') return logicalCaretTarget('right', currentFocus);
+      if (visual === 'up') return logicalCaretTarget('left', currentFocus);
+      if (visual === 'left') return verticalColumnTarget(currentFocus, 1);
+      if (visual === 'right') return verticalColumnTarget(currentFocus, -1);
+    }
+    return logicalCaretTarget(visual, currentFocus);
+  }
+  function applyCaretTarget(newPos, extendSelection = false, preserveScroll = false) {
+    const clamped = Math.max(0, Math.min(editor.value.length, newPos));
     if (isSelectLocked && selectAnchor !== null) {
-      applyLockRange(newPos, preserveScroll);
+      applyLockRange(clamped, preserveScroll);
+    } else if (extendSelection) {
+      const anchor = editor.selectionDirection === 'backward'
+        ? editor.selectionEnd : editor.selectionStart;
+      editor.setSelectionRange(
+        Math.min(anchor, clamped), Math.max(anchor, clamped),
+        clamped < anchor ? 'backward' : 'forward');
     } else {
       const savedScroll = editor.scrollTop;
-      editor.setSelectionRange(newPos, newPos);
+      editor.setSelectionRange(clamped, clamped);
       if (preserveScroll) editor.scrollTop = savedScroll;
     }
-
-    if (!preserveScroll) {
-      ensureCaretVisible(newPos);
-    }
+    if (!preserveScroll && !isManuscript) ensureCaretVisible(clamped);
     renderHighlight();
     updateStatusBar();
+  }
+  function moveCaret(direction, lineStep = 1, preserveScroll = false) {
+    const currentFocus = currentCaretFocus();
+    applyCaretTarget(
+      logicalCaretTarget(direction, currentFocus, lineStep), false, preserveScroll);
+  }
+  function moveCaretVisual(visual, extendSelection = false) {
+    const currentFocus = currentCaretFocus();
+    applyCaretTarget(visualCaretTarget(visual, currentFocus), extendSelection, false);
   }
 
   function handleScrollSelectionSync() {
@@ -5199,8 +5464,11 @@
     editor.focus();
     editor.setSelectionRange(caret, caret);
     if (isSelectLocked) { selectAnchor = caret; selectFocus = caret; }
+    const tab = getActiveTab();
+    if (tab) tab.content = editor.value;
     renderHighlight();
     updateStatusBar();
+    renderTabs();
     scheduleSave();
     if (isManuscript) renderManuscript();
   }
@@ -5226,11 +5494,17 @@
     return { r1: sheet.selR, c1: sheet.selC, r2: sheet.selR, c2: sheet.selC };
   }
   function sheetSelectionText() {
+    // Excel互換のTSV：タブ・改行・引用符を含むセルは引用符で囲む。
+    // 囲まないとセル内改行のあるセルを貼り付けたときに複数行へ割れてしまう。
+    const esc = (v) => {
+      const s = v == null ? '' : String(v);
+      return /[\t\n\r"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
     const b = sheetSelectionBounds();
     const rows = [];
     for (let r = b.r1; r <= b.r2; r++) {
       const cells = [];
-      for (let c = b.c1; c <= b.c2; c++) cells.push(sheet.rows[r]?.[c] ?? '');
+      for (let c = b.c1; c <= b.c2; c++) cells.push(esc(sheet.rows[r]?.[c] ?? ''));
       rows.push(cells.join('\t'));
     }
     return rows.join('\n');
@@ -5272,8 +5546,9 @@
     }
     if (!text) { showToast('クリップボードが空です'); return; }
     if (isTableMode() && sheet) {
-      const rows = text.replace(/\r\n?/g, '\n').replace(/\n$/, '')
-        .split('\n').map((line) => line.split('\t'));
+      // 通常の貼り付け（Ctrl+V）と同じく引用符付きTSV/CSVとして読む。
+      // 単純なタブ・改行分割だとExcelからコピーしたセル内改行が割れる。
+      const { rows } = parseDelimited(text, text.includes('\t') ? '\t' : sheet.delim);
       ensureSheetSize(sheet.selR + rows.length, sheet.selC + Math.max(...rows.map((r) => r.length)));
       pushUndoSnapshot(true);
       rows.forEach((cells, dr) => cells.forEach((value, dc) => {
@@ -7044,10 +7319,13 @@
     updateCurrentLineMark();
 
     const lockedRange = getLockedRange();
+    const compRange = currentCompositionRange();
     const selLen = lockedRange
       ? lockedRange.end - lockedRange.start
       : Math.abs(editor.selectionEnd - editor.selectionStart);
-    statusSelection.textContent = selLen > 0 ? `選択:${selLen}` : '';
+    statusSelection.textContent = compRange && compRange.end > compRange.start
+      ? `変換中:${compRange.end - compRange.start}`
+      : selLen > 0 ? `選択:${selLen}` : '';
     statusLength.textContent = `${val.length}文字`;
 
     const detected = detectLanguageAndExt(val);
@@ -7077,15 +7355,26 @@
   // ==========================================
   // 15. イベントリスナー登録
   // ==========================================
-  editor.addEventListener('compositionstart', () => {
+  editor.addEventListener('compositionstart', (e) => {
     isComposing = true;
+    compositionStart = editor.selectionStart;
+    compositionText = e.data || '';
     editor.classList.add('composing');
     editorHighlight.classList.add('hidden-during-ime');
     pushUndoSnapshot(true);
   });
 
+  // 変換中文字列の変化を原稿用紙へ即時反映する（確定を待たない）
+  editor.addEventListener('compositionupdate', (e) => {
+    noteComposition(e.data);
+    if (isManuscript) renderManuscript();
+    updateStatusBar();
+  });
+
   editor.addEventListener('compositionend', () => {
     isComposing = false;
+    compositionStart = null;
+    compositionText = '';
     editor.classList.remove('composing');
     editorHighlight.classList.remove('hidden-during-ime');
     getActiveTab().content = editor.value;
@@ -7102,8 +7391,14 @@
     pushUndoSnapshot(isDeleteOrPaste);
   });
 
-  editor.addEventListener('input', () => {
-    if (isComposing) return;
+  editor.addEventListener('input', (e) => {
+    if (isComposing || e.isComposing) {
+      // 保存・タブ反映は確定時まで待つが、原稿用紙には変換中文字列を出す
+      noteComposition(e.data);
+      if (isManuscript) renderManuscript();
+      updateStatusBar();
+      return;
+    }
     const tab = getActiveTab();
     if (tab) tab.content = editor.value;
     renderHighlight();
@@ -7114,7 +7409,10 @@
   });
 
   editor.addEventListener('keydown', (e) => {
-    if (isSelectLocked && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    // 矢印キーは見た目の方向で動かす。原稿用紙では用紙の向き、
+    // 縦書きでは上下＝前後の文字・左右＝前後の列。変換中はIMEに任せる。
+    if (!isComposing && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        (isManuscript || isVertical || isSelectLocked)) {
       const keyMap = {
         ArrowLeft: 'left',
         ArrowRight: 'right',
@@ -7125,7 +7423,7 @@
       };
       if (keyMap[e.key]) {
         e.preventDefault();
-        moveCaret(keyMap[e.key], 1, false);
+        moveCaretVisual(keyMap[e.key], e.shiftKey);
         return;
       }
     }
@@ -7350,10 +7648,10 @@
   btnRedo.addEventListener('click', () => performRedo(true));
   btnSelectLock.addEventListener('click', toggleSelectLock);
   btnSelectAll.addEventListener('click', selectAllText);
-  btnMoveLeft.addEventListener('click', () => moveCaret('left'));
-  btnMoveUp.addEventListener('click', () => moveCaret('up'));
-  btnMoveDown.addEventListener('click', () => moveCaret('down'));
-  btnMoveRight.addEventListener('click', () => moveCaret('right'));
+  btnMoveLeft.addEventListener('click', () => moveCaretVisual('left'));
+  btnMoveUp.addEventListener('click', () => moveCaretVisual('up'));
+  btnMoveDown.addEventListener('click', () => moveCaretVisual('down'));
+  btnMoveRight.addEventListener('click', () => moveCaretVisual('right'));
   btnTop.addEventListener('click', jumpToTop);
   btnBottom.addEventListener('click', jumpToBottom);
   btnWrapToggle.addEventListener('click', toggleWordWrap);
@@ -7494,10 +7792,7 @@
         let dir = btn.dataset.cursor;
         if (dir === 'top') jumpToTop();
         else if (dir === 'bottom') jumpToBottom();
-        else {
-          if (isVertical) dir = { left: 'down', right: 'up', up: 'left', down: 'right' }[dir] || dir;
-          moveCaret(dir);
-        }
+        else moveCaretVisual(dir);
       });
     });
     btnSelectLockBar.addEventListener('pointerdown', (e) => e.preventDefault());
