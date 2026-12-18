@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17n';
+  const APP_VERSION = '2026-12-18a';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -339,7 +339,8 @@
 
   // 開発者が発行したクライアントIDをここに埋め込むと、利用者は
   // 「Googleでログインして同期」を押すだけで済む（クライアントIDは公開情報）。
-  const GOOGLE_DEFAULT_CLIENT_ID = '';
+  const GOOGLE_DEFAULT_CLIENT_ID =
+    '744253005803-bpoqagfg2unuio62aonda6lohdemt159.apps.googleusercontent.com';
   function googleClientId() {
     return (localStorage.getItem('jota_pwa_google_client_id') || '').trim() ||
       GOOGLE_DEFAULT_CLIENT_ID;
