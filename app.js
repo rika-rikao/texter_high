@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-17h';
+  const APP_VERSION = '2026-12-17n';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -308,12 +308,380 @@
     try {
       localStorage.setItem('jota_pwa_workspace', JSON.stringify(payload.value));
     } catch (e) {}
+    if (!applyingRemoteWorkspace) {
+      workspaceUpdatedAt = payload.value.updatedAt;
+      try {
+        localStorage.setItem('jota_pwa_workspace_updated_at',
+          String(workspaceUpdatedAt));
+      } catch (e) {}
+      scheduleGoogleSync();
+    }
   }
 
   function scheduleSave() {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(saveWorkspaceImmediate, 300);
   }
+  // ==========================================
+  // Google同期：作業状態を appDataFolder（隠し専用フォルダ）へ、
+  // 外部ファイルは drive.file（アプリが作った／開いたファイルだけ）で扱う
+  // ==========================================
+  const GOOGLE_SCOPES =
+    'https://www.googleapis.com/auth/drive.appdata ' +
+    'https://www.googleapis.com/auth/drive.file';
+  const GOOGLE_SYNC_FILENAME = 'clipage-workspace.json';
+  let googleAccessToken = null;
+  let googleTokenClient = null;
+  let googleSyncTimer = null;
+  let workspaceUpdatedAt = Number(localStorage.getItem('jota_pwa_workspace_updated_at')) || 0;
+  let lastSyncedAt = Number(localStorage.getItem('jota_pwa_google_last_synced_at')) || 0;
+  let applyingRemoteWorkspace = false;
+
+  // 開発者が発行したクライアントIDをここに埋め込むと、利用者は
+  // 「Googleでログインして同期」を押すだけで済む（クライアントIDは公開情報）。
+  const GOOGLE_DEFAULT_CLIENT_ID = '';
+  function googleClientId() {
+    return (localStorage.getItem('jota_pwa_google_client_id') || '').trim() ||
+      GOOGLE_DEFAULT_CLIENT_ID;
+  }
+  function setGoogleSyncStatus(text) {
+    const el = document.getElementById('googleSyncStatus');
+    if (el) el.textContent = text;
+  }
+  function loadGoogleIdentityScript() {
+    if (window.google && google.accounts && google.accounts.oauth2) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Googleログインの読み込みに失敗しました'));
+      document.head.appendChild(script);
+    });
+  }
+  async function ensureGoogleToken(interactive) {
+    if (googleAccessToken) return googleAccessToken;
+    const clientId = googleClientId();
+    if (!clientId) throw new Error('先にOAuthクライアントIDを設定してください');
+    await loadGoogleIdentityScript();
+    return new Promise((resolve, reject) => {
+      googleTokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: GOOGLE_SCOPES,
+        callback: (resp) => {
+          if (resp && resp.access_token) {
+            googleAccessToken = resp.access_token;
+            setTimeout(() => { googleAccessToken = null; },
+              Math.max(60, (resp.expires_in || 3600) - 120) * 1000);
+            resolve(googleAccessToken);
+          } else {
+            reject(new Error('Googleログインがキャンセルされました'));
+          }
+        },
+        error_callback: (err) => reject(new Error(
+          'Googleログインに失敗しました: ' + (err && err.type ? err.type : err)))
+      });
+      googleTokenClient.requestAccessToken(
+        { prompt: interactive ? 'consent' : '' });
+    });
+  }
+  async function driveFetch(path, options = {}) {
+    const token = await ensureGoogleToken(false);
+    const resp = await fetch('https://www.googleapis.com/' + path, {
+      ...options,
+      headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) }
+    });
+    if (resp.status === 401) {
+      googleAccessToken = null;
+      throw new Error('Googleログインの有効期限が切れました。再ログインしてください');
+    }
+    if (!resp.ok) {
+      throw new Error('Drive APIエラー (' + resp.status + ')');
+    }
+    return resp;
+  }
+  function workspaceSyncPayload() {
+    const activeTab = getActiveTab();
+    if (activeTab) activeTab.content = editor.value;
+    return {
+      app: 'CliPage',
+      version: 1,
+      updatedAt: workspaceUpdatedAt || Date.now(),
+      workspace: {
+        tabs: tabs.map((tab) => ({ ...tab, undoStack: [], redoStack: [] })),
+        activeTabId,
+        tabCounter
+      }
+    };
+  }
+  async function findGoogleSyncFile() {
+    const q = encodeURIComponent(`name='${GOOGLE_SYNC_FILENAME}' and trashed=false`);
+    const resp = await driveFetch(
+      `drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)`);
+    const data = await resp.json();
+    return data.files && data.files[0] ? data.files[0] : null;
+  }
+  async function downloadGoogleSyncFile(fileId) {
+    const resp = await driveFetch(`drive/v3/files/${fileId}?alt=media`);
+    return resp.json();
+  }
+  async function uploadGoogleSyncFile(fileId, payload) {
+    const boundary = 'clipage-' + Math.random().toString(36).slice(2);
+    const metadata = fileId ? {} :
+      { name: GOOGLE_SYNC_FILENAME, parents: ['appDataFolder'] };
+    const body =
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+      JSON.stringify(metadata) +
+      `\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n` +
+      JSON.stringify(payload) +
+      `\r\n--${boundary}--`;
+    const path = fileId
+      ? `upload/drive/v3/files/${fileId}?uploadType=multipart`
+      : 'upload/drive/v3/files?uploadType=multipart';
+    const resp = await driveFetch(path, {
+      method: fileId ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body
+    });
+    return resp.json();
+  }
+  function applyRemoteWorkspace(remote) {
+    applyingRemoteWorkspace = true;
+    try {
+      tabs = remote.workspace.tabs.map(normalizeTab);
+      activeTabId = remote.workspace.activeTabId || tabs[0].id;
+      tabCounter = remote.workspace.tabCounter || tabs.length + 1;
+      renderTabs();
+      switchTab(activeTabId, { focus: false });
+      saveWorkspaceImmediate();
+      workspaceUpdatedAt = remote.updatedAt;
+      localStorage.setItem('jota_pwa_workspace_updated_at', String(workspaceUpdatedAt));
+    } finally {
+      applyingRemoteWorkspace = false;
+    }
+  }
+  let googleSyncInFlight = false;
+  let googleSyncQueued = false;
+  async function googleSyncNow(manual) {
+    // 自動同期と手動同期が重なると同じファイルを並行更新してしまうので直列化する
+    if (googleSyncInFlight) { googleSyncQueued = true; return; }
+    googleSyncInFlight = true;
+    try {
+      setGoogleSyncStatus('同期中…');
+      await ensureGoogleToken(manual);
+      const file = await findGoogleSyncFile();
+      const remote = file ? await downloadGoogleSyncFile(file.id) : null;
+      // 空タブ1つだけの端末（他端末で初回ログイン等）は「変更あり」とみなさず、
+      // 確認なしでGoogle上の作業状態を復元する
+      const localPristine = tabs.length === 1 &&
+        !(tabs[0].id === activeTabId ? editor.value : tabs[0].content) &&
+        !tabs[0].fileName;
+      const localChanged = !localPristine && workspaceUpdatedAt > lastSyncedAt;
+      const remoteChanged = remote && remote.updatedAt > lastSyncedAt &&
+        remote.updatedAt !== workspaceUpdatedAt;
+      if (remoteChanged && localChanged &&
+          JSON.stringify(remote.workspace.tabs.map((t) => t.content)) !==
+          JSON.stringify(tabs.map((t) => t.content))) {
+        const useRemote = confirm(
+          'この端末とGoogle上の両方に変更があります。\n' +
+          'OK: Google上の作業状態を使う（この端末の変更は破棄）\n' +
+          'キャンセル: この端末の作業状態で上書きする');
+        if (useRemote) {
+          applyRemoteWorkspace(remote);
+          lastSyncedAt = remote.updatedAt;
+        } else {
+          await uploadGoogleSyncFile(file.id, workspaceSyncPayload());
+          lastSyncedAt = workspaceUpdatedAt;
+        }
+      } else if (remoteChanged &&
+          (localPristine || remote.updatedAt > workspaceUpdatedAt)) {
+        applyRemoteWorkspace(remote);
+        lastSyncedAt = remote.updatedAt;
+        showToast('Googleから作業状態を復元しました');
+      } else {
+        const payload = workspaceSyncPayload();
+        await uploadGoogleSyncFile(file ? file.id : null, payload);
+        lastSyncedAt = payload.updatedAt;
+      }
+      localStorage.setItem('jota_pwa_google_last_synced_at', String(lastSyncedAt));
+      setGoogleSyncStatus('同期済み ' + new Date().toLocaleTimeString('ja-JP'));
+      if (manual) showToast('Google同期が完了しました');
+    } catch (err) {
+      setGoogleSyncStatus(String(err.message || err));
+      if (manual) showToast(String(err.message || err));
+    } finally {
+      googleSyncInFlight = false;
+      if (googleSyncQueued) {
+        googleSyncQueued = false;
+        googleSyncNow(false);
+      }
+    }
+  }
+  function scheduleGoogleSync() {
+    if (!googleAccessToken || applyingRemoteWorkspace) return;
+    if (googleSyncTimer) clearTimeout(googleSyncTimer);
+    googleSyncTimer = setTimeout(() => googleSyncNow(false), 5000);
+  }
+  async function listGoogleDriveFiles() {
+    await ensureGoogleToken(true);
+    const resp = await driveFetch(
+      'drive/v3/files?spaces=drive&q=' +
+      encodeURIComponent('trashed=false') +
+      '&fields=files(id,name,mimeType,modifiedTime)&orderBy=modifiedTime desc&pageSize=50');
+    const data = await resp.json();
+    return data.files || [];
+  }
+  async function openGoogleDriveFile(file) {
+    const resp = await driveFetch(`drive/v3/files/${file.id}?alt=media`);
+    const text = await resp.text();
+    const tab = createTabObject(file.name, text);
+    tab.fileName = file.name;
+    tab.driveFileId = file.id;
+    tab.savedHash = contentHash(text);
+    tabs.push(tab);
+    switchTab(tab.id);
+    scheduleSave();
+    showToast(file.name + ' をドライブから開きました');
+  }
+  async function saveTabToGoogleDrive(tab) {
+    await ensureGoogleToken(true);
+    const content = tab.id === activeTabId ? editor.value : tab.content;
+    const name = tab.fileName || suggestFilenameForTab(tab).filename;
+    if (tab.driveFileId) {
+      await driveFetch(`upload/drive/v3/files/${tab.driveFileId}?uploadType=media`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
+        body: content
+      });
+    } else {
+      const boundary = 'clipage-' + Math.random().toString(36).slice(2);
+      const body =
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+        JSON.stringify({ name }) +
+        `\r\n--${boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n` +
+        content +
+        `\r\n--${boundary}--`;
+      const resp = await driveFetch('upload/drive/v3/files?uploadType=multipart', {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body
+      });
+      const created = await resp.json();
+      tab.driveFileId = created.id;
+      tab.fileName = name;
+    }
+    tab.savedHash = contentHash(content);
+    renderTabs();
+    scheduleSave();
+    showToast(name + ' をドライブへ保存しました');
+  }
+  function openGoogleSyncModal() {
+    const modal = document.getElementById('googleSyncModal');
+    const input = document.getElementById('googleClientIdInput');
+    input.value = googleClientId();
+    const originInput = document.getElementById('googleOriginInput');
+    const originNote = document.getElementById('googleOriginNote');
+    const isWebOrigin = /^https?:$/.test(location.protocol);
+    if (originInput) originInput.value = isWebOrigin ? location.origin : '';
+    if (originNote) {
+      originNote.textContent = isWebOrigin
+        ? 'この文字列をそのまま「承認済みのJavaScript生成元」に貼ってください。'
+        : 'いまはファイルとして開いているためGoogleログインは使えません。' +
+          'httpsで公開したURLで開いてください（登録するオリジンもそのURLのものです）。';
+    }
+    const details = document.getElementById('googleSetupDetails');
+    // ID未設定の間は設定欄を開いておく（畳んだままだと押しても何も起きないように見える）
+    if (details) details.open = !googleClientId();
+    setGoogleSyncStatus(googleAccessToken ? 'ログイン中' :
+      lastSyncedAt ? '前回同期 ' + new Date(lastSyncedAt).toLocaleString('ja-JP') : '未ログイン');
+    modal.classList.remove('hidden');
+  }
+  function bindGoogleSyncUi() {
+    const modal = document.getElementById('googleSyncModal');
+    if (!modal) return;
+    document.getElementById('btnCloseGoogleSyncModal').addEventListener('click',
+      () => modal.classList.add('hidden'));
+    document.getElementById('btnCopyGoogleOrigin').addEventListener('click', async () => {
+      const originInput = document.getElementById('googleOriginInput');
+      if (!originInput.value) {
+        setGoogleSyncStatus('httpsで開いたときにオリジンが表示されます');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(originInput.value);
+        setGoogleSyncStatus('オリジンをコピーしました');
+      } catch (e) {
+        originInput.select();
+        setGoogleSyncStatus('コピーできない環境です。選択した文字列をコピーしてください');
+      }
+    });
+    document.getElementById('btnGoogleLogin').addEventListener('click', async () => {
+      const id = document.getElementById('googleClientIdInput').value.trim();
+      localStorage.setItem('jota_pwa_google_client_id', id);
+      googleAccessToken = null;
+      try {
+        await ensureGoogleToken(true);
+        setGoogleSyncStatus('ログイン中');
+        await googleSyncNow(true);
+      } catch (err) {
+        const details = document.getElementById('googleSetupDetails');
+        if (details && !googleClientId()) details.open = true;
+        setGoogleSyncStatus(String(err.message || err));
+      }
+    });
+    document.getElementById('btnGoogleSyncNow').addEventListener('click',
+      () => googleSyncNow(true));
+    document.getElementById('btnGoogleLogout').addEventListener('click', () => {
+      if (googleAccessToken && window.google && google.accounts.oauth2.revoke) {
+        google.accounts.oauth2.revoke(googleAccessToken, () => {});
+      }
+      googleAccessToken = null;
+      setGoogleSyncStatus('ログアウトしました');
+    });
+    document.getElementById('btnGoogleOpenFile').addEventListener('click', async () => {
+      try {
+        const files = await listGoogleDriveFiles();
+        const list = document.getElementById('googleDriveFileList');
+        list.innerHTML = '';
+        if (!files.length) {
+          list.textContent = 'このアプリで開いた／作成したファイルはまだありません。' +
+            '「現在のタブをドライブへ保存」で作成できます。';
+          return;
+        }
+        files.forEach((file) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'action-btn';
+          btn.textContent = file.name;
+          btn.addEventListener('click', async () => {
+            try {
+              await openGoogleDriveFile(file);
+              modal.classList.add('hidden');
+            } catch (err) {
+              setGoogleSyncStatus(String(err.message || err));
+            }
+          });
+          list.appendChild(btn);
+        });
+      } catch (err) {
+        setGoogleSyncStatus(String(err.message || err));
+      }
+    });
+    document.getElementById('btnGoogleSaveTab').addEventListener('click', async () => {
+      const tab = getActiveTab();
+      if (!tab) return;
+      try {
+        await saveTabToGoogleDrive(tab);
+        setGoogleSyncStatus('ドライブへ保存済み');
+      } catch (err) {
+        setGoogleSyncStatus(String(err.message || err));
+      }
+    });
+  }
+  bindGoogleSyncUi();
+
 
   // ==========================================
   // 2. Mozc オフライン辞書エンジン (TSV取込 + DP文節変換)
@@ -885,10 +1253,15 @@
     if (tab && tab.pinnedLine) jumpToLine(tab.pinnedLine);
   });
 
-  // 原稿用紙モード（20字×20行・縦書き）。入力は背後のエディタが受け、表示だけ格子にする。
+  // 原稿用紙モード。入力は背後のエディタが受け、表示だけ格子にする。
+  // 字数（1行／1列のマス数）と行数は変更でき、縦書き／横書きも切り替えられる。
+  // 縦書き切替は既存の表示＞縦書きと連動する（原稿表示中はそちらでも切り替わる）。
   let isManuscript = localStorage.getItem('jota_pwa_manuscript') === '1';
-  const MS_ROWS = 20;
-  const MS_COLS = 20;
+  let msCharsPerLine = Math.min(50, Math.max(5,
+    Number(localStorage.getItem('jota_pwa_ms_chars')) || 20));
+  let msLinesPerPage = Math.min(50, Math.max(5,
+    Number(localStorage.getItem('jota_pwa_ms_lines')) || 20));
+  let msVertical = localStorage.getItem('jota_pwa_ms_vertical') !== '0';
   const MS_NO_LINE_START = '、。）」』】〕〉》・ー…‥？！?!っゃゅょぁぃぅぇぉッャュョァィゥェォヵヶ';
   function setManuscript(on) {
     // 表計算表示中は原稿用紙の置き場所（エディタ側）が隠れているので、先にテキスト表示へ戻す
@@ -898,49 +1271,74 @@
     document.body.classList.toggle('manuscript-mode', on);
     if (on) renderManuscript();
   }
+  function syncManuscriptBar() {
+    const chars = document.getElementById('msCharsInput');
+    const lines = document.getElementById('msLinesInput');
+    const dir = document.getElementById('msDirectionBtn');
+    if (chars) chars.value = msCharsPerLine;
+    if (lines) lines.value = msLinesPerPage;
+    if (dir) dir.textContent = msVertical ? '縦書き' : '横書き';
+  }
   function renderManuscript() {
     const view = document.getElementById('manuscriptView');
     if (!view || !isManuscript) return;
+    syncManuscriptBar();
     const text = editor.value;
     const caret = editor.selectionStart;
-    // 列への割り付け（改行で次の列、行頭禁則は前マスへぶら下げ）
-    const columns = [[]];
-    let col = columns[0];
+    // 行への割り付け（改行で次の行、行頭禁則は前マスへぶら下げ）
+    const lines = [[]];
+    let line = lines[0];
     // サロゲートペア（𠮷・絵文字等）を1マスに収めるためコードポイント単位で進む
     for (let i = 0; i < text.length;) {
       const ch = String.fromCodePoint(text.codePointAt(i));
       const endIndex = i + ch.length - 1;
       i += ch.length;
       if (ch === '\n') {
-        col.push({ text: '↵', index: endIndex, endIndex, mark: true });
-        col = [];
-        columns.push(col);
+        if (line.length >= msCharsPerLine) { line = []; lines.push(line); }
+        line.push({ text: '↵', index: endIndex, endIndex, mark: true });
+        line = [];
+        lines.push(line);
         continue;
       }
-      if (col.length >= MS_ROWS) {
-        if (MS_NO_LINE_START.includes(ch) && col.length) {
-          col[col.length - 1].text += ch;
-          col[col.length - 1].endIndex = endIndex;
+      if (line.length >= msCharsPerLine) {
+        if (MS_NO_LINE_START.includes(ch) && line.length) {
+          line[line.length - 1].text += ch;
+          line[line.length - 1].endIndex = endIndex;
           continue;
         }
-        col = [];
-        columns.push(col);
+        line = [];
+        lines.push(line);
       }
-      col.push({ text: ch, index: endIndex - ch.length + 1, endIndex });
+      line.push({ text: ch, index: endIndex - ch.length + 1, endIndex });
+    }
+    // 最後の文字の「次のマス」：末尾位置。行がちょうど埋まっていたら次の行の先頭
+    let nextLine = lines.length - 1;
+    let nextPos = lines[nextLine].length;
+    if (nextPos >= msCharsPerLine) {
+      nextLine += 1;
+      nextPos = 0;
+      if (!lines[nextLine]) lines.push([]);
     }
     const pages = [];
-    for (let p = 0; p < columns.length; p += MS_COLS) pages.push(columns.slice(p, p + MS_COLS));
+    for (let p = 0; p < lines.length; p += msLinesPerPage) {
+      pages.push(lines.slice(p, p + msLinesPerPage));
+    }
     if (!pages.length) pages.push([[]]);
+    const charCount = Array.from(text.replace(/\n/g, '')).length;
     let html = '';
-    pages.forEach((pageCols, pi) => {
-      html += `<div class="ms-page" data-page="${pi}">`;
-      for (let c = 0; c < MS_COLS; c++) {
-        const cells = pageCols[c] || [];
+    pages.forEach((pageLines, pi) => {
+      html += `<div class="ms-page${msVertical ? '' : ' ms-horizontal'}" data-page="${pi}">`;
+      for (let l = 0; l < msLinesPerPage; l++) {
+        const cells = pageLines[l] || [];
+        const globalLine = pi * msLinesPerPage + l;
         html += '<div class="ms-col">';
-        for (let r = 0; r < MS_ROWS; r++) {
+        for (let r = 0; r < msCharsPerLine; r++) {
           const cell = cells[r];
           if (!cell) {
-            html += '<div class="ms-cell"></div>';
+            const isNext = globalLine === nextLine && r === nextPos;
+            html += isNext
+              ? `<div class="ms-cell ms-next${caret === text.length ? ' ms-caret' : ''}" data-index="${text.length}" title="次のマス（末尾）"></div>`
+              : '<div class="ms-cell"></div>';
           } else {
             const isCaret = caret > cell.index && caret <= (cell.endIndex ?? cell.index) + 1 ||
               (caret === cell.index);
@@ -949,7 +1347,7 @@
         }
         html += '</div>';
       }
-      html += `<div class="ms-page-num">${pi + 1} / ${pages.length}枚・${Array.from(text.replace(/\n/g, '')).length}字</div></div>`;
+      html += `<div class="ms-page-num">${pi + 1} / ${pages.length}枚・${charCount}字</div></div>`;
     });
     view.innerHTML = html;
     const caretEl = view.querySelector('.ms-caret');
@@ -987,6 +1385,21 @@
     renderManuscript();
   });
   document.getElementById('manuscriptClose').addEventListener('click', () => setManuscript(false));
+  document.getElementById('msCharsInput').addEventListener('change', (e) => {
+    msCharsPerLine = Math.min(50, Math.max(5, Number(e.target.value) || 20));
+    localStorage.setItem('jota_pwa_ms_chars', String(msCharsPerLine));
+    renderManuscript();
+  });
+  document.getElementById('msLinesInput').addEventListener('change', (e) => {
+    msLinesPerPage = Math.min(50, Math.max(5, Number(e.target.value) || 20));
+    localStorage.setItem('jota_pwa_ms_lines', String(msLinesPerPage));
+    renderManuscript();
+  });
+  document.getElementById('msDirectionBtn').addEventListener('click', () => {
+    msVertical = !msVertical;
+    localStorage.setItem('jota_pwa_ms_vertical', msVertical ? '1' : '0');
+    renderManuscript();
+  });
   if (sheetHeaderFixed) sheetHeaderFixed.addEventListener('change', () => { if (sheet) renderSheet(); });
   if (isManuscript) document.body.classList.add('manuscript-mode');
   document.addEventListener('selectionchange', () => {
@@ -996,7 +1409,9 @@
       const caret = editor.selectionStart;
       let best = null;
       view.querySelectorAll('.ms-cell[data-index]').forEach((el) => {
-        if (Number(el.dataset.index) < caret) best = el;
+        if (el.classList.contains('ms-next')) {
+          if (caret === Number(el.dataset.index)) best = el;
+        } else if (Number(el.dataset.index) < caret) best = el;
         else if (Number(el.dataset.index) === caret && !best) best = el;
       });
       if (best) best.classList.add('ms-caret');
@@ -3881,29 +4296,63 @@
     if (!sheetRangeMode && e.pointerType !== 'mouse') return;
     if (td.querySelector('.sheet-cell-input')) return;
     sheetRangeAxisHint = null;
-    sheetRangeDrag = { r: Number(td.dataset.r), c: Number(td.dataset.c), moved: false, mode: sheetRangeMode };
+    sheetRangeDrag = { r: Number(td.dataset.r), c: Number(td.dataset.c),
+      moved: false, mode: sheetRangeMode, lastX: e.clientX, lastY: e.clientY, timer: null };
     if (sheetRangeMode) {
       e.preventDefault();
       e.stopPropagation();
       setSheetRange(sheetRangeDrag.r, sheetRangeDrag.c, sheetRangeDrag.r, sheetRangeDrag.c);
     }
   }, true);
-  window.addEventListener('pointermove', (e) => {
+  function updateSheetRangeFromPoint(x, y) {
     if (!sheetRangeDrag) return;
-    if (e.pointerType !== 'mouse' && !sheetRangeDrag.mode) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const el = document.elementFromPoint(x, y);
     const td = el && el.closest ? el.closest('td[data-r]') : null;
     if (!td) return;
     const r = Number(td.dataset.r);
     const c = Number(td.dataset.c);
     if (r !== sheetRangeDrag.r || c !== sheetRangeDrag.c) sheetRangeDrag.moved = true;
     if (sheetRangeDrag.moved) setSheetRange(sheetRangeDrag.r, sheetRangeDrag.c, r, c);
-  });
-  window.addEventListener('pointerup', () => {
+  }
+  // ドラッグ中、表の端に寄せたら自動スクロールして範囲を伸ばせるようにする
+  // （数式ピック／オートフィルと同じ形。仮想化で画面外のセルは描かれていないため、
+  // これがないと画面幅・高さを超える範囲をドラッグで選べない）
+  function updateSheetRangeAutoScroll() {
     if (!sheetRangeDrag) return;
+    if (sheetRangeDrag.timer) {
+      clearInterval(sheetRangeDrag.timer);
+      sheetRangeDrag.timer = null;
+    }
+    const rect = sheetScroll.getBoundingClientRect();
+    const edge = 36;
+    const dx = sheetRangeDrag.lastX < rect.left + edge ? -20
+      : sheetRangeDrag.lastX > rect.right - edge ? 20 : 0;
+    const dy = sheetRangeDrag.lastY < rect.top + edge ? -20
+      : sheetRangeDrag.lastY > rect.bottom - edge ? 20 : 0;
+    if (!dx && !dy) return;
+    sheetRangeDrag.timer = setInterval(() => {
+      if (!sheetRangeDrag) return;
+      sheetScroll.scrollLeft += dx;
+      sheetScroll.scrollTop += dy;
+      updateSheetRangeFromPoint(sheetRangeDrag.lastX, sheetRangeDrag.lastY);
+    }, 50);
+  }
+  window.addEventListener('pointermove', (e) => {
+    if (!sheetRangeDrag) return;
+    if (e.pointerType !== 'mouse' && !sheetRangeDrag.mode) return;
+    sheetRangeDrag.lastX = e.clientX;
+    sheetRangeDrag.lastY = e.clientY;
+    updateSheetRangeFromPoint(e.clientX, e.clientY);
+    updateSheetRangeAutoScroll();
+  });
+  function endSheetRangeDrag() {
+    if (!sheetRangeDrag) return;
+    if (sheetRangeDrag.timer) clearInterval(sheetRangeDrag.timer);
     if (sheetRangeDrag.moved || sheetRangeDrag.mode) suppressSheetClickUntil = Date.now() + 120; // ドラッグ直後の合成clickだけ抑える（次の本物のタップを食わない）
     sheetRangeDrag = null;
-  });
+  }
+  window.addEventListener('pointerup', endSheetRangeDrag);
+  window.addEventListener('pointercancel', endSheetRangeDrag);
   // Excel式フィルタ：範囲を見出しにすると見出しセルの右下に▼（列を絞る場合は▶）が付き、
   // それをタップするとモーダル的なチェックリスト＋検索ボックスが出る
   function segDistinctValues(axis, header, index) {
@@ -4095,7 +4544,25 @@
     const close = () => {
       backdrop.remove();
       document.removeEventListener('keydown', onKey, true);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', onViewportResize);
+      }
     };
+    // 検索ボックスに仮想キーボードが出ると下側（OK等）が隠れるので、
+    // フォーカス時と表示領域が縮んだときは上部へ寄せて高さも収める
+    const pinToTop = () => {
+      const vv = window.visualViewport;
+      const visibleH = vv ? vv.height : window.innerHeight;
+      box.style.top = '12px';
+      box.style.maxHeight = Math.max(200, visibleH - 24) + 'px';
+    };
+    const onViewportResize = () => {
+      if (document.activeElement === search) pinToTop();
+    };
+    search.addEventListener('focus', pinToTop);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', onViewportResize);
+    }
     const onKey = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     };
@@ -4432,6 +4899,11 @@
     isVertical = on;
     localStorage.setItem('jota_pwa_vertical', on ? '1' : '0');
     applyVertical();
+    if (isManuscript) {
+      msVertical = on;
+      localStorage.setItem('jota_pwa_ms_vertical', on ? '1' : '0');
+      renderManuscript();
+    }
   }
   // 縦書き(vertical-rl)では横スクロールが本軸で、Chrome系は scrollLeft が
   // 右端=0 から左へ進むほど負になる。開始側からの距離(>=0)で扱う。
@@ -7052,6 +7524,7 @@
       case 'saveAs': openSaveModal('single'); break;
       case 'saveZip': openSaveModal('zip'); break;
       case 'saveXlsx': exportSheetXlsx(); break;
+      case 'googleSync': openGoogleSyncModal(); break;
       case 'rename': openRenameModal(activeTabId); break;
       case 'closeTab': closeTab(activeTabId); break;
       case 'undo': performUndo(); break;

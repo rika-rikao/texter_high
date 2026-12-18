@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>CliPage</title>
-  <link rel="manifest" href="./manifest.json?v=20261217h" />
+  <link rel="manifest" href="./manifest.json?v=20261217n" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261217h" />
+  <link rel="stylesheet" href="./style.css?v=20261217n" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -58,6 +58,7 @@
           <button type="button" class="menu-item" data-menu-action="saveAs">名前を付けて保存…</button>
           <button type="button" class="menu-item" data-menu-action="saveZip">ZIPでまとめて保存…</button>
           <button type="button" class="menu-item" data-menu-action="saveXlsx">xlsxで出力…</button>
+          <button type="button" class="menu-item" data-menu-action="googleSync">Google同期…</button>
           <div class="menu-sep"></div>
           <button type="button" class="menu-item" data-menu-action="rename">タブ名を変更…</button>
           <button type="button" class="menu-item" data-menu-action="closeTab">このタブを閉じる</button>
@@ -103,17 +104,17 @@
           <button type="button" class="menu-item" data-menu-action="vertical" id="menuVertical">縦書き</button>
           <button type="button" class="menu-item" data-menu-action="whitespace" id="menuWhitespace">空白・改行表示</button>
           <button type="button" class="menu-item" data-menu-action="pinLine" id="menuPinLine">現在の行を上部に固定</button>
-          <button type="button" class="menu-item" data-menu-action="manuscript" id="menuManuscript">原稿用紙（20×20）</button>
+          <button type="button" class="menu-item" data-menu-action="manuscript" id="menuManuscript">原稿用紙</button>
           <button type="button" class="menu-item" data-menu-action="theme">テーマ切替（ダーク／ライト）</button>
         </div>
       </div>
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-17h）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-17n）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-17h</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-17n</span>
     </nav>
 
     <!-- タブバー -->
@@ -209,7 +210,14 @@
       </div>
 
       <div id="manuscriptWrap" class="manuscript-wrap">
-        <div class="manuscript-bar"><span>原稿用紙 20×20</span><button type="button" id="manuscriptClose" class="sheet-btn">通常表示に戻る</button></div>
+        <div class="manuscript-bar">
+          <span class="ms-bar-controls">原稿用紙
+            <input id="msCharsInput" type="number" min="5" max="50" value="20" aria-label="1行の字数" />字×
+            <input id="msLinesInput" type="number" min="5" max="50" value="20" aria-label="1枚の行数" />行
+            <button type="button" id="msDirectionBtn" class="sheet-btn">縦書き</button>
+          </span>
+          <button type="button" id="manuscriptClose" class="sheet-btn">通常表示に戻る</button>
+        </div>
         <div id="manuscriptView" class="manuscript-view"></div>
       </div>
 
@@ -445,6 +453,54 @@
   </div>
 
   <!-- バージョン確認 -->
+
+  <div id="googleSyncModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>Google同期</h2>
+        <button id="btnCloseGoogleSyncModal" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p>作業状態（タブと編集内容）を、同じGoogleアカウントの他端末と同期します。
+        保存先はアプリ専用の隠しフォルダで、ドライブ全体にはアクセスしません。
+        ドライブ上のファイルは、このアプリで作成・保存したものだけ開けます。</p>
+        <details id="googleSetupDetails" class="form-group">
+          <summary>詳細設定（開発者向け・初回のみ）</summary>
+          <small>発行は一度だけです。①下のリンクでDrive APIを有効化
+          ②OAuthクライアント（ウェブアプリケーション）を作成し、
+          「承認済みのJavaScript生成元」に下のオリジンを貼る
+          ③発行されたクライアントIDをここに貼る。
+          以後は利用者はログインを押すだけです。</small>
+          <label>登録するオリジン（このページ）</label>
+          <div class="google-origin-row">
+            <input id="googleOriginInput" type="text" readonly />
+            <button id="btnCopyGoogleOrigin" type="button" class="action-btn">コピー</button>
+          </div>
+          <small id="googleOriginNote"></small>
+          <div class="modal-actions">
+            <a class="action-btn google-setup-link" target="_blank" rel="noopener"
+              href="https://console.cloud.google.com/apis/library/drive.googleapis.com">① Drive APIを有効化</a>
+            <a class="action-btn google-setup-link" target="_blank" rel="noopener"
+              href="https://console.cloud.google.com/apis/credentials">② OAuthクライアント作成</a>
+          </div>
+          <label for="googleClientIdInput">③ OAuthクライアントID</label>
+          <input id="googleClientIdInput" type="text" autocomplete="off"
+            placeholder="xxxx.apps.googleusercontent.com" />
+        </details>
+        <div class="modal-actions">
+          <button id="btnGoogleLogin" type="button" class="action-btn primary span-all">Googleでログインして同期</button>
+          <button id="btnGoogleSyncNow" type="button" class="action-btn">今すぐ同期</button>
+          <button id="btnGoogleLogout" type="button" class="action-btn">ログアウト</button>
+        </div>
+        <div class="modal-actions">
+          <button id="btnGoogleSaveTab" type="button" class="action-btn">現在のタブをドライブへ保存</button>
+          <button id="btnGoogleOpenFile" type="button" class="action-btn">ドライブのファイルを開く</button>
+        </div>
+        <div id="googleDriveFileList"></div>
+        <p id="googleSyncStatus"></p>
+      </div>
+    </div>
+  </div>
   <div id="aboutModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
     <div class="modal-content about-modal-content">
       <div class="modal-header">
@@ -452,7 +508,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-17h</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-17n</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -462,6 +518,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261217h"></script>
+  <script src="./app.js?v=20261217n"></script>
 </body>
 </html>
