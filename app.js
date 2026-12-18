@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-18d';
+  const APP_VERSION = '2026-12-18e';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -387,8 +387,15 @@
           if (resp && resp.access_token) {
             googleAccessToken = resp.access_token;
             updateCloudButton();
-            setTimeout(() => { googleAccessToken = null; updateCloudButton(); },
-              Math.max(60, (resp.expires_in || 3600) - 120) * 1000);
+            // 再ログインでトークンが替わった後、古いタイマーが
+            // 新しいトークンまで消してしまわないようにする
+            const issuedToken = resp.access_token;
+            setTimeout(() => {
+              if (googleAccessToken === issuedToken) {
+                googleAccessToken = null;
+                updateCloudButton();
+              }
+            }, Math.max(60, (resp.expires_in || 3600) - 120) * 1000);
             resolve(googleAccessToken);
           } else {
             reject(new Error('Googleログインがキャンセルされました'));
@@ -5018,10 +5025,17 @@
       startSheetCellEdit();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
-      if (setSheetCell(sheet.selR, sheet.selC, '')) { renderSheet(); selectSheetCell(sheet.selR, sheet.selC, false); }
+      if (sheetRange) { clearSheetSelection(); selectSheetCell(sheet.selR, sheet.selC, false); }
+      else if (setSheetCell(sheet.selR, sheet.selC, '')) { renderSheet(); selectSheetCell(sheet.selR, sheet.selC, false); }
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      selectAllText();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       e.preventDefault();
-      if (navigator.clipboard) navigator.clipboard.writeText(sheet.rows[sheet.selR][sheet.selC] ?? '').catch(() => {});
+      editCopy(false);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+      e.preventDefault();
+      editCopy(true);
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       startSheetCellEdit(e.key);
@@ -5660,6 +5674,18 @@
   }
 
   function selectAllText() {
+    if (isTableMode() && sheet) {
+      // 表計算では隠れたテキストではなくセル範囲を選ぶ。
+      // 最低20×20の空き部分まで選ぶとコピーが空タブだらけになるので、
+      // データのある範囲（末尾の空行・空列を除く）を全選択とする。
+      const used = trimmedSheetRows(sheet.rows);
+      const r2 = Math.max(0, used.length - 1);
+      const c2 = Math.max(0, (used[0] ? used[0].length : 1) - 1);
+      selectSheetCell(0, 0, false);
+      setSheetRange(0, 0, r2, c2);
+      sheetScroll.focus();
+      return;
+    }
     editor.setSelectionRange(0, editor.value.length, 'forward');
     if (isSelectLocked) {
       selectAnchor = 0;

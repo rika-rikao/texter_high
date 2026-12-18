@@ -1,4 +1,4 @@
-const CACHE_NAME = 'clipage-20261218d';
+const CACHE_NAME = 'clipage-20261218e';
 const ASSETS = [
   './',
   './index.html',
