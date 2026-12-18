@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-18c';
+  const APP_VERSION = '2026-12-18d';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -49,6 +49,7 @@
   const btnFormatIndent = document.getElementById('btnFormatIndent');
   const btnSearchToggle = document.getElementById('btnSearchToggle');
   const btnSaveModal = document.getElementById('btnSaveModal');
+  const btnCloud = document.getElementById('btnCloud');
   const btnTheme = document.getElementById('btnTheme');
   const btnOpenFile = document.getElementById('btnOpenFile');
   const fileOpenInput = document.getElementById('fileOpenInput');
@@ -348,6 +349,17 @@
   function setGoogleSyncStatus(text) {
     const el = document.getElementById('googleSyncStatus');
     if (el) el.textContent = text;
+    updateCloudButton();
+  }
+  // ツールバーのクラウドボタン：ログイン中は点、同期中は点滅で知らせる
+  function updateCloudButton() {
+    if (!btnCloud) return;
+    const syncing = typeof googleSyncInFlight !== 'undefined' && googleSyncInFlight;
+    btnCloud.classList.toggle('cloud-on', !!googleAccessToken || syncing);
+    btnCloud.classList.toggle('cloud-syncing', !!syncing);
+    btnCloud.title = syncing ? 'クラウド同期中…（Google）'
+      : googleAccessToken ? 'クラウド同期（Google・ログイン中）'
+      : 'クラウド同期（Google）';
   }
   function loadGoogleIdentityScript() {
     if (window.google && google.accounts && google.accounts.oauth2) {
@@ -374,7 +386,8 @@
         callback: (resp) => {
           if (resp && resp.access_token) {
             googleAccessToken = resp.access_token;
-            setTimeout(() => { googleAccessToken = null; },
+            updateCloudButton();
+            setTimeout(() => { googleAccessToken = null; updateCloudButton(); },
               Math.max(60, (resp.expires_in || 3600) - 120) * 1000);
             resolve(googleAccessToken);
           } else {
@@ -396,6 +409,7 @@
     });
     if (resp.status === 401) {
       googleAccessToken = null;
+      updateCloudButton();
       throw new Error('Googleログインの有効期限が切れました。再ログインしてください');
     }
     if (!resp.ok) {
@@ -514,6 +528,7 @@
       if (manual) showToast(String(err.message || err));
     } finally {
       googleSyncInFlight = false;
+      updateCloudButton();
       if (googleSyncQueued) {
         googleSyncQueued = false;
         googleSyncNow(false);
@@ -602,6 +617,8 @@
   function bindGoogleSyncUi() {
     const modal = document.getElementById('googleSyncModal');
     if (!modal) return;
+    if (btnCloud) btnCloud.addEventListener('click', openGoogleSyncModal);
+    updateCloudButton();
     document.getElementById('btnCloseGoogleSyncModal').addEventListener('click',
       () => modal.classList.add('hidden'));
     document.getElementById('btnCopyGoogleOrigin').addEventListener('click', async () => {
@@ -639,6 +656,7 @@
         google.accounts.oauth2.revoke(googleAccessToken, () => {});
       }
       googleAccessToken = null;
+      updateCloudButton();
       setGoogleSyncStatus('ログアウトしました');
     });
     document.getElementById('btnGoogleOpenFile').addEventListener('click', async () => {
@@ -1407,6 +1425,7 @@
   function renderManuscript() {
     const view = document.getElementById('manuscriptView');
     if (!view || !isManuscript) return;
+    view.classList.toggle('ms-view-horizontal', !msVertical);
     syncManuscriptBar();
     const text = editor.value;
     const layout = manuscriptLayout(text);
@@ -1426,7 +1445,20 @@
     }
     if (!pages.length) pages.push([[]]);
     const charCount = Array.from(text.replace(/\n/g, '')).length;
-    let html = '';
+    // 表示領域の空きには、空の原稿用紙（次の枚）をあらかじめ置いておく。
+    // 枚の大きさと表示領域から、画面を埋めるのに必要な枚数を出す。
+    const cellPx = 26;
+    const pageW = (msVertical ? msLinesPerPage : msCharsPerLine) * cellPx + 4;
+    const pageH = (msVertical ? msCharsPerLine : msLinesPerPage) * cellPx + 24;
+    const innerW = Math.max(0, view.clientWidth - 24);
+    const innerH = Math.max(0, view.clientHeight - 24);
+    const colsPerRow = Math.max(1, Math.ceil((innerW + 12) / (pageW + 12)));
+    const rowsPerView = Math.max(1, Math.ceil((innerH + 16) / (pageH + 16)));
+    const totalPages = Math.max(pages.length, colsPerRow * rowsPerView);
+    const pagesWidth = colsPerRow * (pageW + 12);
+    const pagesMarginLeft = msVertical ? Math.min(0, innerW - pagesWidth) : 0;
+    let html = `<div class="ms-pages${msVertical ? '' : ' ms-pages-horizontal'}" ` +
+      `style="width:${pagesWidth}px;margin-left:${pagesMarginLeft}px">`;
     pages.forEach((pageLines, pi) => {
       html += `<div class="ms-page${msVertical ? '' : ' ms-horizontal'}" data-page="${pi}">`;
       for (let l = 0; l < msLinesPerPage; l++) {
@@ -1458,6 +1490,16 @@
       }
       html += `<div class="ms-page-num">${pi + 1} / ${pages.length}枚・${charCount}字</div></div>`;
     });
+    for (let pi = pages.length; pi < totalPages; pi++) {
+      html += `<div class="ms-page ms-blank${msVertical ? '' : ' ms-horizontal'}" data-page="${pi}" aria-hidden="true">`;
+      for (let l = 0; l < msLinesPerPage; l++) {
+        html += '<div class="ms-col">';
+        for (let r = 0; r < msCharsPerLine; r++) html += '<div class="ms-cell"></div>';
+        html += '</div>';
+      }
+      html += `<div class="ms-page-num">${pi + 1}</div></div>`;
+    }
+    html += '</div>';
     // 変換中・入力中の再描画で表示位置を跳ねさせない。
     // カーソルマスが画面外に出たときだけ追随する。
     const hadContent = view.childElementCount > 0;
@@ -1569,6 +1611,18 @@
   document.addEventListener('selectionchange', () => {
     if (isManuscript && document.activeElement === editor) updateManuscriptCaretClasses();
   });
+  // 画面の向き・キーボードで表示領域が変わったら、空の原稿用紙の枚数を合わせ直す
+  let manuscriptResizeTimer = null;
+  const refillManuscriptPages = () => {
+    if (!isManuscript) return;
+    clearTimeout(manuscriptResizeTimer);
+    manuscriptResizeTimer = setTimeout(() => { if (isManuscript) renderManuscript(); }, 120);
+  };
+  window.addEventListener('resize', refillManuscriptPages);
+  window.addEventListener('orientationchange', refillManuscriptPages);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', refillManuscriptPages);
+  }
 
 
   // ==========================================
@@ -2128,10 +2182,15 @@
       return (s.includes(delim) || s.includes('"') || s.includes('\n') || s.includes('\r'))
         ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
-    // 末尾の完全な空行は落とす（行追加直後の空行は保持したいので1行だけ残す）
+    // 末尾の完全な空行・空列は落とす。表計算表示では最低20行×20列を
+    // 用意するが、その空き部分までCSV/TSVに書き出して汚さないため。
     let end = rows.length;
-    while (end > 1 && rows[end - 1].every((c) => c === '') && rows[end - 2].every((c) => c === '')) end--;
-    const body = rows.slice(0, end).map((r) => r.map(esc).join(delim)).join('\n');
+    while (end > 1 && rows[end - 1].every((c) => c === '')) end--;
+    let endCol = Math.max(1, ...rows.map((r) => r.length));
+    while (endCol > 1 &&
+        rows.slice(0, end).every((r) => (r[endCol - 1] ?? '') === '')) endCol--;
+    const body = rows.slice(0, end)
+      .map((r) => r.slice(0, endCol).map(esc).join(delim)).join('\n');
     return trailingNewline && body ? body + '\n' : body;
   }
   function colName(c) {
@@ -2142,11 +2201,28 @@
   function escapeHtml(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+  // 表計算表示では、初期状態で最低20行×20列を用意する。
+  // 画面外は仮想描画で、空き部分は保存テキストには書き出さない。
+  const SHEET_MIN_ROWS = 20;
+  const SHEET_MIN_COLS = 20;
+  function padSheetGrid(rows) {
+    const cols = Math.max(SHEET_MIN_COLS, ...rows.map((r) => r.length));
+    rows.forEach((r) => { while (r.length < cols) r.push(''); });
+    while (rows.length < SHEET_MIN_ROWS) rows.push(new Array(cols).fill(''));
+    return cols;
+  }
+  function trimmedSheetRows(rows) {
+    let end = rows.length;
+    while (end > 1 && rows[end - 1].every((c) => c === '')) end--;
+    let endCol = Math.max(1, ...rows.map((r) => r.length));
+    while (endCol > 1 &&
+        rows.slice(0, end).every((r) => (r[endCol - 1] ?? '') === '')) endCol--;
+    return rows.slice(0, end).map((r) => r.slice(0, endCol));
+  }
   function loadSheetFromText(tab) {
     const delim = sheetDelimiterForTab(tab) || (sheet && sheet.tabId === tab.id ? sheet.delim : guessDelimiter(editor.value));
     const { rows, trailingNewline } = parseDelimited(editor.value, delim);
-    const cols = Math.max(1, ...rows.map((r) => r.length));
-    rows.forEach((r) => { while (r.length < cols) r.push(''); });
+    const cols = padSheetGrid(rows);
     const keepSel = sheet && sheet.tabId === tab.id;
     sheet = {
       tabId: tab.id, delim, rows, cols, trailingNewline,
@@ -2166,6 +2242,11 @@
     if (table) {
       loadSheetFromText(tab);
       renderSheet();
+      // 前回のスクロール位置が残っていて選択セルが仮想描画の外なら寄せる
+      if (!sheetTable.querySelector(
+          `td[data-r="${sheet.selR}"][data-c="${sheet.selC}"]`)) {
+        selectSheetCell(sheet.selR, sheet.selC, true);
+      }
     } else {
       sheet = null;
     }
@@ -4081,8 +4162,7 @@
     if (!sheet) return;
     pushUndoSnapshot(true);
     mutator();
-    sheet.cols = Math.max(1, ...sheet.rows.map((r) => r.length));
-    sheet.rows.forEach((r) => { while (r.length < sheet.cols) r.push(''); });
+    sheet.cols = padSheetGrid(sheet.rows);
     commitSheetToText();
     renderSheet();
     selectSheetCell(sheet.selR, sheet.selC, false);
@@ -4176,7 +4256,10 @@
         const dir = action === 'sortAsc' ? 1 : -1;
         const head = sheetHeaderFixed.checked && sheet.rows.length > 1 ? 1 : 0;
         sheetStructuralChange(() => {
-          const body = sheet.rows.slice(head);
+          // 用意しただけの空き行は並べ替え対象にしない（降順で先頭に来てしまう）
+          let lastData = sheet.rows.length - 1;
+          while (lastData > head && sheet.rows[lastData].every((c) => c === '')) lastData--;
+          const body = sheet.rows.slice(head, lastData + 1);
           body.sort((a, b) => {
             const va = sheetDisplayValue(sheet.rows.indexOf(a), selC), vb = sheetDisplayValue(sheet.rows.indexOf(b), selC);
             const na = Number(va.replace(/,/g, '')), nb = Number(vb.replace(/,/g, ''));
@@ -4185,7 +4268,8 @@
               : va.localeCompare(vb, 'ja', { numeric: true });
             return cmp * dir;
           });
-          sheet.rows = sheet.rows.slice(0, head).concat(body);
+          sheet.rows = sheet.rows.slice(0, head).concat(body,
+            sheet.rows.slice(lastData + 1));
         });
         showToast(`${colName(selC)}列で${dir > 0 ? '昇順' : '降順'}に並べ替えました${head ? '（見出し行固定）' : ''}`);
         break;
@@ -6828,7 +6912,9 @@
   }
   async function buildXlsxBlob(tab, contentText) {
     const rowsFor = (t, textOverride) => {
-      if (sheet && sheet.tabId === t.id && textOverride === undefined) return sheet.rows;
+      if (sheet && sheet.tabId === t.id && textOverride === undefined) {
+        return trimmedSheetRows(sheet.rows);
+      }
       const text = textOverride !== undefined ? textOverride
         : t.id === activeTabId ? editor.value : t.content;
       const delim = sheetDelimiterForTab(t) || guessDelimiter(text);

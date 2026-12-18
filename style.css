@@ -230,6 +230,15 @@ html, body {
   font-weight: 600;
 }
 
+/* クラウド同期ボタン：ログイン中は右上に点、同期中は点滅 */
+.cloud-btn { position: relative; }
+.cloud-btn.cloud-on::after {
+  content: ''; position: absolute; top: 3px; right: 3px;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: #4caf7d; border: 1px solid var(--bg-secondary);
+}
+.cloud-btn.cloud-syncing::after { animation: cloud-pulse 0.8s ease-in-out infinite alternate; }
+@keyframes cloud-pulse { from { opacity: 0.25; } to { opacity: 1; } }
 .tool-btn.primary-btn {
   background-color: var(--accent);
   color: var(--accent-text);
@@ -1452,9 +1461,11 @@ body.sheet-nowrap .sheet-cell { max-height: 38px; }
   }
 }
 @media (max-width: 430px) {
-  /* 左右24px寄せでもアイコン全部が1行に収まるよう少しだけ詰める */
-  .toolbar .tool-btn { min-width: 28px; padding: 3px 4px; }
-  .toolbar-divider { margin: 0 2px; }
+  /* 左右24px寄せでもアイコン全部（クラウド含む）が1行に収まるよう詰める */
+  .toolbar { gap: 2px; }
+  .toolbar-group { gap: 1px; }
+  .toolbar .tool-btn { min-width: 28px; padding: 3px 3px; font-size: 15px; }
+  .toolbar-divider { margin: 0 1px; }
 }
 
 /* ピンチ拡大縮小：ブラウザ側ピンチは止めて自前で処理（1本指スクロールは維持） */
@@ -1511,6 +1522,10 @@ body.manuscript-mode .line-gutter, body.manuscript-mode .fast-scroll-track { dis
   border-bottom: 1px solid var(--border);
 }
 .manuscript-view { flex: 1; overflow: auto; padding: 12px; direction: rtl; }
+/* 枚を格子状に並べ、端は部分的に見切れて空きを埋める */
+.ms-pages { display: flex; flex-wrap: wrap; align-content: flex-start; }
+.ms-pages.ms-pages-horizontal { direction: ltr; }
+.manuscript-view.ms-view-horizontal { direction: ltr; }
 .ms-page {
   display: inline-flex; flex-direction: row-reverse; direction: ltr;
   border: 2px solid #b3543f; background: #fffdf5; color: #222;
@@ -1664,6 +1679,9 @@ body.sheet-autofilling .sheet-scroll { touch-action: none; }
   border: 1px solid var(--border); border-radius: 4px;
   background: var(--bg-primary); color: var(--text-primary);
 }
+/* 表示領域の空きにあらかじめ置く空の原稿用紙（次の枚） */
+.ms-page.ms-blank { opacity: 0.62; }
+.ms-page.ms-blank .ms-cell { cursor: default; }
 .ms-cell.ms-next { cursor: pointer; background: rgba(179,84,63,0.08); }
 .ms-cell.ms-next::after {
   content: ''; width: 8px; height: 8px; border-radius: 50%;
