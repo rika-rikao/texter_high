@@ -1690,3 +1690,57 @@ body.sheet-autofilling .sheet-scroll { touch-action: none; }
 .ms-page.ms-horizontal { flex-direction: column; }
 .ms-page.ms-horizontal .ms-col { flex-direction: row; }
 .ms-page.ms-horizontal .ms-cell { writing-mode: horizontal-tb; }
+
+/* ==========================================
+   HTMLプレビュー・ビジュアル編集（htmled.html を埋め込み）
+   ========================================== */
+.html-view { grid-area: editor; min-height: 0; display: flex; background: #1c1e24; }
+.html-view.hidden { display: none; }
+.html-view iframe { flex: 1; width: 100%; height: 100%; border: 0; display: block; background: #1c1e24; }
+body.html-mode .cursor-bar,
+body.html-mode .pinned-line-bar,
+body.html-mode .search-panel { display: none; }
+.zip-assets-row { display: flex; align-items: center; gap: 8px; margin: 10px 2px 0; font-size: 13px; color: var(--text-secondary, inherit); }
+.zip-assets-row.hidden { display: none; }
+/* ビジュアル編集の全画面プレビュー：枠を画面全体へ */
+body.html-fullscreen .html-view { position: fixed; inset: 0; z-index: 2000; }
+
+/* ==========================================
+   表計算：Excel準拠の選択表示
+   ========================================== */
+/* 範囲は淡く塗り、外周を太線で囲む。アクティブセルは範囲内でも白抜き */
+.sheet-table td.sheet-in-range { background: rgba(90,140,255,0.16) !important; }
+.sheet-table td.sheet-in-range.sheet-selected { background: var(--bg-primary) !important; }
+.sheet-table td.sheet-rng-t::after, .sheet-table td.sheet-rng-b::after,
+.sheet-table td.sheet-rng-l::after, .sheet-table td.sheet-rng-r::after {
+  content: ''; position: absolute; inset: -1px; pointer-events: none; z-index: 1;
+  border: 0 solid var(--accent);
+}
+.sheet-table td.sheet-rng-t::after { border-top-width: 2px; }
+.sheet-table td.sheet-rng-b::after { border-bottom-width: 2px; }
+.sheet-table td.sheet-rng-l::after { border-left-width: 2px; }
+.sheet-table td.sheet-rng-r::after { border-right-width: 2px; }
+.sheet-table th.sheet-head-in-range:not(.sheet-head-active) {
+  background: color-mix(in srgb, var(--accent) 28%, var(--bg-tertiary)); color: var(--text-primary);
+}
+/* コピー／切り取り元の点線（Escで解除） */
+.sheet-table td.sheet-clip::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 2;
+  border: 0 dashed var(--accent);
+}
+.sheet-table td.sheet-clip-t::before { border-top-width: 2px; }
+.sheet-table td.sheet-clip-b::before { border-bottom-width: 2px; }
+.sheet-table td.sheet-clip-l::before { border-left-width: 2px; }
+.sheet-table td.sheet-clip-r::before { border-right-width: 2px; }
+/* 文字選択の反転を出さない（編集中のセルを除く） */
+.sheet-table td { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.sheet-table td .sheet-cell-input { -webkit-user-select: text; user-select: text; }
+body.sheet-longpress .sheet-scroll { touch-action: none; }
+/* PCのキー入力・日本語変換の受け口（普段は透明、変換中だけセルの上に表示） */
+.sheet-key-sink {
+  position: fixed; left: 0; top: 0; width: 40px; height: 30px; z-index: 9;
+  opacity: 0; pointer-events: none; resize: none; overflow: hidden; border: 0; margin: 0;
+  padding: 6px 8px; font: inherit; font-size: 13.5px; line-height: 1.35;
+  background: var(--bg-primary); color: var(--text-primary); caret-color: transparent;
+}
+.sheet-key-sink.composing { opacity: 1; caret-color: auto; outline: 2px solid var(--accent); outline-offset: -2px; }

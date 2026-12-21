@@ -1,9 +1,10 @@
-const CACHE_NAME = 'clipage-20261218e';
+const CACHE_NAME = 'clipage-20261220c';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './htmled.html',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'
@@ -94,7 +95,7 @@ self.addEventListener('fetch', (event) => {
   // 本体ファイルはネットワーク優先（2.5秒でキャッシュへフォールバック）。
   // 以前はキャッシュ優先だったため、差し替え直後の1回目の起動が旧版になり、
   // 「修正が効いていない」ように見えることがあった。オフライン時はキャッシュで起動する。
-  const CORE = ['/', '/index.html', '/app.js', '/style.css', '/manifest.json'];
+  const CORE = ['/', '/index.html', '/app.js', '/style.css', '/manifest.json', '/htmled.html'];
   const isCore = url.origin === self.location.origin &&
     CORE.some((p) => url.pathname === p || url.pathname.endsWith(p));
 

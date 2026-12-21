@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-18e';
+  const APP_VERSION = '2026-12-20c';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -1732,8 +1732,9 @@
   // 指定行へジャンプ
   function jumpToLine(lineNumber) {
     if (isTableMode()) {
+      clearSheetRange();
       selectSheetCell(Math.max(0, lineNumber - 1), sheet.selC);
-      sheetScroll.focus();
+      focusSheetGrid();
       return;
     }
     const lines = editor.value.split('\n');
@@ -1923,6 +1924,7 @@
 
   function switchTab(id) {
     if (sheetFormulaEdit && activeTabId !== id) commitFormulaEdit(false);
+    if (activeTabId !== id) flushHtmlFrame();
     const prev = tabs.find((t) => t.id === activeTabId);
     if (prev && prev.id !== id) {
       prev.content = editor.value;
@@ -2089,7 +2091,7 @@
 
     const prev = tab.undoStack.pop();
     editor.value = prev.value;
-    if (!keepButtonFocus && !isTableMode()) editor.focus();
+    if (!keepButtonFocus && !isTableMode() && !isHtmlMode()) editor.focus();
     editor.setSelectionRange(prev.start, prev.end);
     tab.content = prev.value;
 
@@ -2099,6 +2101,7 @@
     updateFastScrollbar();
     renderTabs();
     if (isTableMode()) syncSheetView();
+    if (isHtmlMode()) loadHtmlFrame(tab, true);
     scheduleSave();
   }
 
@@ -2115,7 +2118,7 @@
 
     const next = tab.redoStack.pop();
     editor.value = next.value;
-    if (!keepButtonFocus && !isTableMode()) editor.focus();
+    if (!keepButtonFocus && !isTableMode() && !isHtmlMode()) editor.focus();
     editor.setSelectionRange(next.start, next.end);
     tab.content = next.value;
 
@@ -2125,6 +2128,7 @@
     updateFastScrollbar();
     renderTabs();
     if (isTableMode()) syncSheetView();
+    if (isHtmlMode()) loadHtmlFrame(tab, true);
     scheduleSave();
   }
 
@@ -2132,6 +2136,7 @@
     const tab = getActiveTab();
     btnUndo.disabled = !tab || tab.undoStack.length === 0;
     btnRedo.disabled = !tab || tab.redoStack.length === 0;
+    syncHtmlFrameHistory();
   }
 
 
@@ -2242,10 +2247,12 @@
     const tab = getActiveTab();
     if (!tab) return;
     if (tab.viewMode == null && sheetDelimiterForTab(tab)) tab.viewMode = 'table';
-    const table = tab.viewMode === 'table';
+    const html = tab.viewMode === 'html' && isHtmlTab(tab);
+    const table = !html && tab.viewMode === 'table';
     tableView.classList.toggle('hidden', !table);
-    editorWrapper.classList.toggle('hidden', table);
+    editorWrapper.classList.toggle('hidden', table || html);
     document.body.classList.toggle('table-mode', table);
+    syncHtmlView(tab, html);
     if (table) {
       loadSheetFromText(tab);
       renderSheet();
@@ -2266,9 +2273,228 @@
     tab.viewMode = on ? 'table' : 'text';
     syncSheetView();
     scheduleSave();
-    if (on) sheetScroll.focus();
+    if (on) focusSheetGrid();
     else editor.focus();
   }
+  // ==========================================
+  // 5a. HTMLプレビュー・ビジュアル編集（HTML/SVGタブ）
+  // htmled.html（ZipSite Editor）をiframeで埋め込み、タブ群をファイルとして渡す。
+  // テキスト（タブの内容）が正本。ビジュアル側の編集は onChange で即座にタブへ書き戻す。
+  // ZIP内の画像など（テキスト以外）は htmlAssets に保持してプレビューとZIP保存に使う。
+  // ==========================================
+  const htmlView = document.getElementById('htmlView');
+  const htmlFrame = document.getElementById('htmlFrame');
+  const btnHtmlView = document.getElementById('btnHtmlView');
+  const HTML_ASSET_LIMIT = 60 * 1024 * 1024;
+  const ASSET_EXT_RE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svgz|woff2?|ttf|otf|eot|mp3|wav|ogg|m4a|mp4|webm|pdf)$/i;
+  let htmlAssets = new Map(); // path -> Uint8Array
+  const htmlFrameState = { ready: null, sig: '', entry: null, pathToTab: new Map(), applying: false };
+
+  function isHtmlTab(tab) {
+    if (!tab) return false;
+    const name = (tab.fileName || tab.title || '').toLowerCase();
+    if (/\.(html?|xhtml|svg)$/.test(name)) return true;
+    if (tab.fileName && /\.[a-z0-9]+$/.test(name)) return false;
+    return /^\s*(<!doctype html|<html[\s>]|<svg[\s>]|<\?xml[^>]*>\s*<svg[\s>])/i.test(tabContent(tab).slice(0, 400));
+  }
+  function isHtmlMode() {
+    const tab = getActiveTab();
+    return !!(tab && tab.viewMode === 'html' && !htmlView.classList.contains('hidden'));
+  }
+  function htmlTabPath(tab) {
+    if (tab.fileName) return tab.fileName.replace(/\\/g, '/').replace(/^\.?\//, '');
+    const base = (tab.title || 'page').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'page';
+    if (/\.(html?|svg)$/i.test(base)) return base;
+    return base + (/^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(tabContent(tab).slice(0, 400)) ? '.svg' : '.html');
+  }
+  // アクティブタブを入口に、ほかのファイル名付きタブと保持中の画像などをまとめて渡す
+  function collectHtmlFiles(activeTab) {
+    const files = [];
+    const pathToTab = new Map();
+    const entry = htmlTabPath(activeTab);
+    files.push({ path: entry, text: tabContent(activeTab) });
+    pathToTab.set(entry, activeTab.id);
+    tabs.forEach((t) => {
+      if (t.id === activeTab.id || !t.fileName) return;
+      const p = htmlTabPath(t);
+      if (pathToTab.has(p)) return;
+      files.push({ path: p, text: tabContent(t) });
+      pathToTab.set(p, t.id);
+    });
+    htmlAssets.forEach((bytes, p) => {
+      if (!pathToTab.has(p)) files.push({ path: p, bytes });
+    });
+    return { files, entry, pathToTab };
+  }
+  function htmlFilesSig(c) {
+    return c.entry + '|' + c.files.map((f) => f.path + ':' + (f.text != null ? contentHash(f.text) : f.bytes.length)).join('|');
+  }
+  function ensureHtmlFrame() {
+    if (htmlFrameState.ready) return htmlFrameState.ready;
+    htmlFrameState.ready = new Promise((resolve) => {
+      htmlFrame.addEventListener('load', function onLoad() {
+        const tryApi = (n) => {
+          let api = null;
+          try { api = htmlFrame.contentWindow.ZipSiteEmbed; } catch (_) {}
+          if (api) resolve(api);
+          else if (n > 0) setTimeout(() => tryApi(n - 1), 50);
+          else resolve(null);
+        };
+        tryApi(40);
+      }, { once: true });
+      htmlFrame.src = './htmled.html#embed';
+    });
+    return htmlFrameState.ready;
+  }
+  async function loadHtmlFrame(tab, keep) {
+    const api = await ensureHtmlFrame();
+    if (!api) { showToast('HTMLビジュアル編集を読み込めませんでした'); return; }
+    if (getActiveTab() !== tab || tab.viewMode !== 'html') return;
+    const c = collectHtmlFiles(tab);
+    htmlFrameState.pathToTab = c.pathToTab;
+    htmlFrameState.sig = htmlFilesSig(c);
+    htmlFrameState.entry = c.entry;
+    api.load({ files: c.files, entry: c.entry, name: c.entry.split('/').pop().replace(/\.[^.]+$/, ''), keep: !!keep });
+    syncHtmlFrameHistory();
+  }
+  function syncHtmlView(tab, on) {
+    if (!on && document.body.classList.contains('html-fullscreen')) {
+      try { const w = htmlFrame.contentWindow; if (w && w.exitFullPreview) w.exitFullPreview(); } catch (_) {}
+      setHtmlFullscreen(false);
+    }
+    htmlView.classList.toggle('hidden', !on);
+    document.body.classList.toggle('html-mode', on);
+    btnHtmlView.classList.toggle('active', on);
+    if (!on) return;
+    const c = collectHtmlFiles(tab);
+    if (htmlFilesSig(c) !== htmlFrameState.sig) loadHtmlFrame(tab, c.entry === htmlFrameState.entry);
+  }
+  // ビジュアル側で入力途中の文字編集を確定し、変更をタブへ書き戻す
+  // ビジュアル側の戻す／進むボタンに、このタブの履歴の状態を伝える
+  function syncHtmlFrameHistory() {
+    if (!htmlFrameState.ready) return;
+    try {
+      const api = htmlFrame.contentWindow && htmlFrame.contentWindow.ZipSiteEmbed;
+      const tab = getActiveTab();
+      if (api && api.setHistory) api.setHistory(!!(tab && tab.undoStack.length), !!(tab && tab.redoStack.length));
+    } catch (_) {}
+  }
+  function flushHtmlFrame() {
+    if (!htmlFrameState.ready || htmlView.classList.contains('hidden')) return;
+    try {
+      const api = htmlFrame.contentWindow && htmlFrame.contentWindow.ZipSiteEmbed;
+      if (api) api.flush();
+    } catch (_) {}
+  }
+  function setHtmlView(on) {
+    const tab = getActiveTab();
+    if (!tab) return;
+    if (on && !isHtmlTab(tab)) {
+      showToast('HTML／SVGのタブで使えます（拡張子 .html／.svg、または <!DOCTYPE html> で始まる内容）');
+      return;
+    }
+    if (!on) flushHtmlFrame();
+    if (on && sheetFormulaEdit) commitFormulaEdit(false);
+    tab.viewMode = on ? 'html' : 'text';
+    syncSheetView();
+    scheduleSave();
+    if (!on) editor.focus();
+  }
+  function addHtmlAsset(path, bytes, persist = true) {
+    htmlAssets.delete(path);
+    htmlAssets.set(path, bytes);
+    let total = 0;
+    htmlAssets.forEach((b) => { total += b.length; });
+    for (const [p, b] of htmlAssets) {
+      if (total <= HTML_ASSET_LIMIT || p === path) break;
+      htmlAssets.delete(p); total -= b.length;
+    }
+    if (persist) saveHtmlAssets();
+  }
+  function saveHtmlAssets() {
+    if (!db) return;
+    try {
+      const tx = db.transaction('state', 'readwrite');
+      tx.objectStore('state').put({ key: 'htmlAssets', value: [...htmlAssets.entries()] });
+    } catch (e) { console.warn('asset save failed', e); }
+  }
+  async function loadHtmlAssets() {
+    if (!db) return;
+    try {
+      const list = await new Promise((res) => {
+        const req = db.transaction('state', 'readonly').objectStore('state').get('htmlAssets');
+        req.onsuccess = () => res(req.result ? req.result.value : null);
+        req.onerror = () => res(null);
+      });
+      if (Array.isArray(list)) htmlAssets = new Map(list.map(([p, b]) => [p, new Uint8Array(b)]));
+    } catch (_) {}
+  }
+  // ビジュアル側からの変更（複数ファイル可）をタブへ反映。1回の通知＝1回の「元に戻す」
+  window.ClipageHtmlBridge = {
+    onChange(changes) {
+      let touchedActive = false, touched = false, assetsChanged = false;
+      for (const ch of changes) {
+        if (ch.bytes) { addHtmlAsset(ch.path, new Uint8Array(ch.bytes), false); assetsChanged = true; continue; }
+        const tabId = htmlFrameState.pathToTab.get(ch.path);
+        const tab = tabId && tabs.find((t) => t.id === tabId);
+        if (!tab || tabContent(tab) === ch.text) continue;
+        touched = true;
+        if (tab.id === activeTabId) {
+          pushUndoSnapshot(true);
+          editor.value = ch.text;
+          tab.content = ch.text;
+          touchedActive = true;
+        } else {
+          tab.undoStack.push({ value: tab.content || '', start: 0, end: 0 });
+          if (tab.undoStack.length > MAX_HISTORY) tab.undoStack.shift();
+          tab.redoStack = [];
+          tab.content = ch.text;
+        }
+      }
+      if (assetsChanged) saveHtmlAssets();
+      const active = getActiveTab();
+      if (active) htmlFrameState.sig = htmlFilesSig(collectHtmlFiles(active));
+      if (!touched) return;
+      if (touchedActive) { renderHighlight(); updateFastScrollbar(); }
+      renderTabs();
+      updateHistoryButtons();
+      updateStatusBar();
+      scheduleSave();
+    },
+    undo() { performUndo(true); },
+    // ビジュアル側の「全画面プレビュー」：枠を画面全体に広げ、可能ならブラウザの全画面表示にする
+    setFullscreen(on) { setHtmlFullscreen(on); },
+    redo() { performRedo(true); }
+  };
+  function setHtmlFullscreen(on) {
+    document.body.classList.toggle('html-fullscreen', on);
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (on && !fsEl) {
+      const el = document.documentElement;
+      const req = el.requestFullscreen || el.webkitRequestFullscreen;
+      try { const r = req && req.call(el); if (r && r.catch) r.catch(() => {}); } catch (_) {}
+    } else if (!on && fsEl) {
+      const ex = document.exitFullscreen || document.webkitExitFullscreen;
+      try { const r = ex && ex.call(document); if (r && r.catch) r.catch(() => {}); } catch (_) {}
+    }
+  }
+  const onHtmlFsChange = () => {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl || !document.body.classList.contains('html-fullscreen')) return;
+    // OS／ブラウザ側で全画面が解除された → ビジュアル側も通常表示へ
+    document.body.classList.remove('html-fullscreen');
+    try {
+      const w = htmlFrame.contentWindow;
+      if (w && w.exitFullPreview) w.exitFullPreview(true);
+    } catch (_) {}
+  };
+  document.addEventListener('fullscreenchange', onHtmlFsChange);
+  document.addEventListener('webkitfullscreenchange', onHtmlFsChange);
+  btnHtmlView.addEventListener('click', () => {
+    const tab = getActiveTab();
+    setHtmlView(!(tab && tab.viewMode === 'html'));
+  });
+
   const SHEET_DEFAULT_COL_W = 92;
   const SHEET_DEFAULT_ROW_H = 38;
   function sheetColWidth(c, tabOverride) {
@@ -3117,6 +3343,9 @@
   // 枠固定（選択セルの上・左を固定）
   let sheetRange = null;
   let sheetRangeAxisHint = null; // 見出しタップ由来の軸（'row'=行を絞る／'col'=列を絞る）
+  let sheetRangeEnd = null;   // Shift＋矢印などで動く範囲の端（起点はアクティブセル）
+  let sheetClip = null;       // 表内コピー／切り取り元 { text, raw, r1, c1, r2, c2, cut, tabId }
+  let sheetLastPointer = (window.matchMedia && window.matchMedia('(pointer: fine)').matches) ? 'mouse' : 'touch';
   function sheetFilters() {
     const tab = getActiveTab();
     return (tab && tab.sheetFilters) || {};
@@ -3564,7 +3793,7 @@
     const headCell = (idx) => {
       const c = visibleCols[idx];
       const frozen = c < freeze.cols;
-      return `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}${frozen ? ' sheet-frozen-head' : ''}"${frozen ? ` style="left:${colLeftOf(c)}px"` : ''}>${colName(c)}</th>`;
+      return `<th data-col="${c}" class="${c === sheet.selC ? 'sheet-head-active' : ''}${sheetRange && c >= sheetRange.c1 && c <= sheetRange.c2 ? ' sheet-head-in-range' : ''}${frozen ? ' sheet-frozen-head' : ''}"${frozen ? ` style="left:${colLeftOf(c)}px"` : ''}>${colName(c)}</th>`;
     };
     frozenColIdx.forEach((idx) => { html += headCell(idx); });
     if (leftSpacerW > 0) html += '<th class="sheet-spacer"></th>';
@@ -3638,6 +3867,8 @@
         fbtn.count ? `sheet-filter-head-${fbtn.count}` : '',
         r === sheet.selR && c === sheet.selC ? 'sheet-selected' : '',
         sheetRange && r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2 ? 'sheet-in-range' : '',
+        sheetRangeEdgeClass(r, c),
+        sheetClipEdgeClass(r, c),
         spillMap.has(r + ',' + c) ? 'sheet-spilled' : '',
         frozenCol ? 'sheet-frozen-col' : '',
         frozenRow ? 'sheet-frozen-row' : '',
@@ -3652,7 +3883,7 @@
       const r = visibleRows[idx];
       const rh = sheetRowHeight(r);
       const frozenRow = r < freeze.rows;
-      let out = `<tr class="${idx % 2 ? 'sheet-row-even' : ''}"${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}${frozenRow ? ' sheet-frozen-head' : ''}" data-row="${r}"${frozenRow ? ` style="top:${frozenRowTopOf(r)}px"` : ''}>${r + 1}</th>`;
+      let out = `<tr class="${idx % 2 ? 'sheet-row-even' : ''}"${rh ? ` style="height:${rh}px"` : ''}><th class="sheet-row-head ${r === sheet.selR ? 'sheet-head-active' : ''}${sheetRange && r >= sheetRange.r1 && r <= sheetRange.r2 ? ' sheet-head-in-range' : ''}${frozenRow ? ' sheet-frozen-head' : ''}" data-row="${r}"${frozenRow ? ` style="top:${frozenRowTopOf(r)}px"` : ''}>${r + 1}</th>`;
       frozenColIdx.forEach((cIdx) => { out += cellHtml(r, visibleCols[cIdx]); });
       if (leftSpacerW > 0) out += '<td class="sheet-spacer"></td>';
       winColIdx.forEach((cIdx) => { out += cellHtml(r, visibleCols[cIdx]); });
@@ -3750,6 +3981,7 @@
     updateSheetFormulaBar();
     updateStatusBar();
     renderAutofillHandle();
+    if (document.activeElement === sheetKeySink) positionSheetKeySink();
   }
   // 表の変更をテキストへ反映（undoスナップショットは変更前に取ること）
   function commitSheetToText() {
@@ -3768,6 +4000,7 @@
     }
     if (!sheet || sheet.rows[r][c] === value) return false;
     pushUndoSnapshot(true);
+    clearSheetClip();
     sheet.rows[r][c] = value;
     commitSheetToText();
     return true;
@@ -4097,8 +4330,10 @@
     td.appendChild(input);
     fitRows();
     input.focus();
-    if (initialValue === undefined) input.select();
-    else input.setSelectionRange(input.value.length, input.value.length);
+    input.setSelectionRange(input.value.length, input.value.length);
+    // Excelの「入力モード」（文字を打って開始：矢印で確定して移動）と
+    // 「編集モード」（F2／ダブルクリック：矢印はカーソル移動）。F2で切り替え
+    let enterMode = initialValue !== undefined;
     let done = false;
     let transferringToFormulaBar = false;
     const finish = (commit, move, refocus) => {
@@ -4116,16 +4351,18 @@
       if (pendingSheetTap) {
         const target = pendingSheetTap;
         pendingSheetTap = null;
+        clearSheetRange();
         selectSheetCell(target.r, target.c, false);
-        startSheetCellEdit();
+        if (refocus !== false) focusSheetGrid();
         return;
       }
       // 編集で自行がフィルタから外れて選択が寄った場合は、その行が移動先を兼ねる
       if (move && sheet.selR !== beforeR && Math.sign(sheet.selR - beforeR) === Math.sign(move[0])) {
         selectSheetCell(sheet.selR, sheet.selC + move[1]);
-      } else if (move) moveSheetCell(move[0], move[1]);
+      } else if (move && move[2] === 'step') { clearSheetRange(); moveSheetCell(move[0], move[1]); }
+      else if (move) advanceSheetActive(move[0], move[1]);
       else selectSheetCell(sheet.selR, sheet.selC, false);
-      if (refocus) sheetScroll.focus();
+      if (refocus) focusSheetGrid();
     };
     input.addEventListener('input', () => {
       fitRows();
@@ -4141,9 +4378,29 @@
     });
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); finish(true, [1, 0], true); }
+      if (e.isComposing || e.keyCode === 229) return; // 変換中のEnter等はIMEに任せる
+      const mod = e.ctrlKey || e.metaKey;
+      if (e.key === 'Enter' && e.altKey) {
+        // Alt+Enter：セル内改行（Excel）
+        e.preventDefault();
+        const st = input.selectionStart, en = input.selectionEnd;
+        input.value = input.value.slice(0, st) + '\n' + input.value.slice(en);
+        input.setSelectionRange(st + 1, st + 1);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      } else if (e.key === 'Enter' && mod) {
+        // Ctrl+Enter：選択範囲すべてに入力して確定（移動しない）
+        e.preventDefault();
+        const v = input.value, fr = sheet.selR, fc = sheet.selC;
+        if (sheetRangeIsMulti()) { finish(false, null, true); fillSheetRangeWith(v, fr, fc); }
+        else finish(true, null, true);
+      } else if (e.key === 'Enter') { e.preventDefault(); finish(true, [e.shiftKey ? -1 : 1, 0], true); }
       else if (e.key === 'Tab') { e.preventDefault(); finish(true, [0, e.shiftKey ? -1 : 1], true); }
       else if (e.key === 'Escape') { e.preventDefault(); finish(false, null, true); }
+      else if (e.key === 'F2') { e.preventDefault(); enterMode = !enterMode; }
+      else if (enterMode && !mod && !e.altKey && !e.shiftKey && !input.value.includes('\n')) {
+        const arrows = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+        if (arrows[e.key]) { e.preventDefault(); finish(true, [...arrows[e.key], 'step'], true); }
+      }
     });
     input.addEventListener('blur', () => finish(true));
   }
@@ -4343,8 +4600,9 @@
     if (/[=+\-*\/%<>,;:(\s]$/.test(before) || caret === 0) {
       return { start: caret, end: caret, prefix: '' };
     }
-    // 直前が ) や数値等なら + を補って挿入（例: =SUM(B2) でタップ → =SUM(B2)+C3）
-    return { start: caret, end: caret, prefix: '+' };
+    // 直前が ) や数値等（参照を入れられない位置）なら、Excel同様に
+    // 入力を確定してタップしたセルを選択する
+    return { commit: true };
   }
   function applyFormulaPick(r, c) {
     if (!formulaPick) return;
@@ -4437,6 +4695,21 @@
     // セル編集・範囲選択・スクロールより最優先で参照指定に使う
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (ctx.commit) {
+      if (input === sheetFormulaInput) {
+        commitFormulaEdit(false);
+        clearSheetRange();
+        selectSheetCell(r, c, false);
+        // 確定直後の合成clickで、選んだセルが「2回目のタップ」として編集に入らないようにする
+        sheetSkipCellClick = Date.now();
+        sheetTapOnSelected = null;
+        focusSheetGrid();
+      } else {
+        pendingSheetTap = { r, c };
+        input.blur();
+      }
+      return;
+    }
     let start = ctx.start;
     if (ctx.prefix) {
       formulaPickApplying = true;
@@ -4445,8 +4718,10 @@
       formulaPickApplying = false;
       start = ctx.start + ctx.prefix.length;
     }
+    // カーソルが直前の参照に付いている場合は、その参照（ctx.start〜ctx.end）を置き換える（Excel同様）
+    const end = ctx.prefix ? start : ctx.end;
     formulaPick = {
-      input, start, end: start, anchorR: r, anchorC: c,
+      input, start, end, anchorR: r, anchorC: c,
       endR: r, endC: c, dragging: true, lastX: e.clientX, lastY: e.clientY
     };
     applyFormulaPick(r, c);
@@ -4508,26 +4783,362 @@
   let sheetRangeMode = false;
   let sheetRangeDrag = null;
   let suppressSheetClickUntil = 0;
+
+  // ==========================================
+  // Excel準拠のセル選択・移動
+  // アクティブセル(sheet.selR/selC)＝範囲の起点。sheetRangeEnd＝Shift操作で動く端。
+  // ==========================================
+  function sheetRangeIsMulti() {
+    return !!(sheetRange && (sheetRange.r1 !== sheetRange.r2 || sheetRange.c1 !== sheetRange.c2));
+  }
+  function sheetRangeEdgeClass(r, c) {
+    const R = sheetRange;
+    if (!R || !sheetRangeIsMulti() || r < R.r1 || r > R.r2 || c < R.c1 || c > R.c2) return '';
+    const out = [];
+    if (r === R.r1) out.push('sheet-rng-t');
+    if (r === R.r2) out.push('sheet-rng-b');
+    if (c === R.c1) out.push('sheet-rng-l');
+    if (c === R.c2) out.push('sheet-rng-r');
+    return out.join(' ');
+  }
+  // コピー／切り取り元の点線枠（Escまたは編集で消える）
+  function sheetClipEdgeClass(r, c) {
+    const K = sheetClip;
+    const tab = getActiveTab();
+    if (!K || !tab || K.tabId !== tab.id || r < K.r1 || r > K.r2 || c < K.c1 || c > K.c2) return '';
+    const out = ['sheet-clip'];
+    if (r === K.r1) out.push('sheet-clip-t');
+    if (r === K.r2) out.push('sheet-clip-b');
+    if (c === K.c1) out.push('sheet-clip-l');
+    if (c === K.c2) out.push('sheet-clip-r');
+    return out.join(' ');
+  }
+  function clearSheetClip() {
+    if (!sheetClip) return;
+    sheetClip = null;
+    sheetTable.querySelectorAll('td.sheet-clip').forEach((el) =>
+      el.classList.remove('sheet-clip', 'sheet-clip-t', 'sheet-clip-b', 'sheet-clip-l', 'sheet-clip-r'));
+  }
+  // 1つ隣（フィルタで隠れた行・列は飛ばす）
+  function sheetStepTarget(r, c, dr, dc) {
+    let nr = r + dr;
+    while (nr >= 0 && nr < sheet.rows.length && sheetRowHidden(nr)) nr += dr > 0 ? 1 : -1;
+    if (nr < 0 || nr >= sheet.rows.length) nr = r;
+    let nc = c + dc;
+    while (nc >= 0 && nc < sheet.cols && sheetColHidden(nc)) nc += dc > 0 ? 1 : -1;
+    if (nc < 0 || nc >= sheet.cols) nc = c;
+    return { r: nr, c: nc };
+  }
+  // Ctrl＋矢印：データの塊の端へ（空セルからは次のデータへ、なければ表の端へ）
+  function sheetJumpTarget(r, c, dr, dc) {
+    const maxR = sheet.rows.length - 1, maxC = sheet.cols - 1;
+    const ok = (rr, cc) => rr >= 0 && rr <= maxR && cc >= 0 && cc <= maxC;
+    const filled = (rr, cc) => String(sheet.rows[rr]?.[cc] ?? '') !== '';
+    const next = (rr, cc) => {
+      do { rr += dr; cc += dc; } while (ok(rr, cc) && (dr ? sheetRowHidden(rr) : sheetColHidden(cc)));
+      return [rr, cc];
+    };
+    let [nr, nc] = next(r, c);
+    if (!ok(nr, nc)) return { r, c };
+    let cur = [nr, nc];
+    if (filled(r, c) && filled(nr, nc)) {
+      for (;;) {
+        const n = next(cur[0], cur[1]);
+        if (!ok(n[0], n[1]) || !filled(n[0], n[1])) break;
+        cur = n;
+      }
+    } else {
+      while (!filled(cur[0], cur[1])) {
+        const n = next(cur[0], cur[1]);
+        if (!ok(n[0], n[1])) break;
+        cur = n;
+      }
+    }
+    return { r: cur[0], c: cur[1] };
+  }
+  function sheetLastUsedCell() {
+    let r2 = 0, c2 = 0;
+    sheet.rows.forEach((row, r) => row.forEach((v, c) => {
+      if (String(v ?? '') !== '') { if (r > r2) r2 = r; if (c > c2) c2 = c; }
+    }));
+    return { r: r2, c: c2 };
+  }
+  function scrollSheetCellIntoView(r, c) {
+    let td = sheetTable.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
+    if (td) { td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
+    const layout = sheetVirtLayout;
+    if (!layout) return;
+    const zoom = parseFloat(sheetTable.style.zoom) || 1;
+    const rIdx = layout.visibleRows.indexOf(r);
+    const cIdx = layout.visibleCols.indexOf(c);
+    if (rIdx >= 0) {
+      const top = layout.rowOffsets[rIdx] * zoom;
+      if (top < sheetScroll.scrollTop || top > sheetScroll.scrollTop + sheetScroll.clientHeight - 60 * zoom) {
+        sheetScroll.scrollTop = Math.max(0, top - sheetScroll.clientHeight / 2);
+      }
+    }
+    if (cIdx >= 0) {
+      const left = layout.colOffsets[cIdx] * zoom;
+      if (left < sheetScroll.scrollLeft || left > sheetScroll.scrollLeft + sheetScroll.clientWidth - 100 * zoom) {
+        sheetScroll.scrollLeft = Math.max(0, left - sheetScroll.clientWidth / 2);
+      }
+    }
+    renderSheet();
+  }
+  // アクティブセルを起点に範囲を (r,c) まで伸ばす／縮める
+  function extendSheetRange(r, c, scroll = true) {
+    r = nearestVisibleSheetRow(r);
+    c = nearestVisibleSheetCol(c);
+    sheetRangeEnd = { r, c };
+    sheetRangeAxisHint = null;
+    if (r === sheet.selR && c === sheet.selC) { sheetRange = null; paintSheetRange(); sheetRangeEnd = { r, c }; }
+    else setSheetRange(sheet.selR, sheet.selC, r, c);
+    if (scroll) scrollSheetCellIntoView(r, c);
+  }
+  // Enter／Tab：範囲選択中は範囲内を巡回（Excel）、そうでなければ隣へ
+  function advanceSheetActive(dr, dc) {
+    const R = sheetRange;
+    if (!sheetRangeIsMulti()) { clearSheetRange(); moveSheetCell(dr, dc); return; }
+    let r = sheet.selR, c = sheet.selC;
+    const total = (R.r2 - R.r1 + 1) * (R.c2 - R.c1 + 1);
+    for (let i = 0; i < total; i++) {
+      if (dr) {
+        r += dr;
+        if (r > R.r2) { r = R.r1; c = c + 1 > R.c2 ? R.c1 : c + 1; }
+        else if (r < R.r1) { r = R.r2; c = c - 1 < R.c1 ? R.c2 : c - 1; }
+      } else {
+        c += dc;
+        if (c > R.c2) { c = R.c1; r = r + 1 > R.r2 ? R.r1 : r + 1; }
+        else if (c < R.c1) { c = R.c2; r = r - 1 < R.r1 ? R.r2 : r - 1; }
+      }
+      if (!sheetRowHidden(r) && !sheetColHidden(c)) break;
+    }
+    selectSheetCell(r, c);
+  }
+  function selectSheetColumns(c1, c2) {
+    const top = nearestVisibleSheetRow(0);
+    const last = sheet.rows.length - 1;
+    if (!(sheet.selC >= Math.min(c1, c2) && sheet.selC <= Math.max(c1, c2))) selectSheetCell(top, c1, false);
+    setSheetRange(0, c1, last, c2);
+    sheetRangeAxisHint = 'row';
+    sheetRangeEnd = { r: last, c: c2 };
+  }
+  function selectSheetRows(r1, r2) {
+    const left = nearestVisibleSheetCol(0);
+    const last = sheet.cols - 1;
+    if (!(sheet.selR >= Math.min(r1, r2) && sheet.selR <= Math.max(r1, r2))) selectSheetCell(r1, left, false);
+    setSheetRange(r1, 0, r2, last);
+    sheetRangeAxisHint = 'col';
+    sheetRangeEnd = { r: r2, c: last };
+  }
+  // 値（関数は相対参照をずらして）を範囲全体へ入れる：Ctrl+Enter
+  function fillSheetRangeWith(value, fromR, fromC) {
+    if (!sheetRangeIsMulti()) return false;
+    const R = sheetRange;
+    pushUndoSnapshot(true);
+    for (let r = R.r1; r <= R.r2; r++) {
+      if (sheetRowHidden(r)) continue;
+      for (let c = R.c1; c <= R.c2; c++) {
+        sheet.rows[r][c] = isSheetFormulaText(value) ? shiftFormulaRefs(value, r - fromR, c - fromC) : value;
+      }
+    }
+    commitSheetToText();
+    renderSheet();
+    selectSheetCell(sheet.selR, sheet.selC, false);
+    return true;
+  }
+  // Ctrl+D（下方向へコピー）／Ctrl+R（右方向へコピー）
+  function fillSheetDirection(dir) {
+    const R = sheetRange && sheetRangeIsMulti() ? sheetRange
+      : { r1: sheet.selR, c1: sheet.selC, r2: sheet.selR, c2: sheet.selC };
+    const down = dir === 'down';
+    const single = !sheetRangeIsMulti();
+    const srcFixed = down ? (single ? R.r1 - 1 : R.r1) : (single ? R.c1 - 1 : R.c1);
+    if (srcFixed < 0) return;
+    pushUndoSnapshot(true);
+    for (let r = R.r1; r <= R.r2; r++) {
+      for (let c = R.c1; c <= R.c2; c++) {
+        const sr = down ? srcFixed : r, sc = down ? c : srcFixed;
+        if (sr === r && sc === c) continue;
+        if (down && sheetRowHidden(r)) continue;
+        const v = sheet.rows[sr]?.[sc] ?? '';
+        sheet.rows[r][c] = isSheetFormulaText(v) ? shiftFormulaRefs(v, r - sr, c - sc) : v;
+      }
+    }
+    commitSheetToText();
+    renderSheet();
+    selectSheetCell(sheet.selR, sheet.selC, false);
+  }
+  // 選択範囲の 平均・データの個数・合計（Excelのステータスバー）
+  function sheetRangeStatsText() {
+    if (!sheet || !sheetRangeIsMulti()) return '';
+    const R = sheetRange;
+    let count = 0, num = 0, sum = 0, seen = 0;
+    for (let r = R.r1; r <= R.r2 && seen < 200000; r++) {
+      if (sheetRowHidden(r)) continue;
+      for (let c = R.c1; c <= R.c2 && seen < 200000; c++, seen++) {
+        if (sheetColHidden(c)) continue;
+        if (String(sheet.rows[r]?.[c] ?? '') === '') continue;
+        const v = String(sheetDisplayValue(r, c) ?? '');
+        if (v === '') continue;
+        count++;
+        const n = Number(v.replace(/,/g, ''));
+        if (v.trim() !== '' && Number.isFinite(n)) { num++; sum += n; }
+      }
+    }
+    const fmt = (x) => (Math.round(x * 1e9) / 1e9).toLocaleString('ja-JP', { maximumFractionDigits: 9 });
+    return num ? `平均:${fmt(sum / num)}  データの個数:${count}  合計:${fmt(sum)}` : (count ? `データの個数:${count}` : '');
+  }
+  // 貼り付け：表内コピーなら関数の参照をずらし（切り取りは移動）、
+  // 1セル（や整数倍の大きさ）を範囲へ貼ると範囲全体に繰り返す（Excel）
+  function normalizeClipText(t) { return String(t || '').replace(/\r\n?/g, '\n').replace(/\n$/, ''); }
+  function pasteIntoSheet(text) {
+    const b = sheetSelectionBounds();
+    const tab = getActiveTab();
+    const internal = sheetClip && normalizeClipText(text) === sheetClip.text ? sheetClip : null;
+    const block = internal ? internal.raw
+      : parseDelimited(text, text.includes('\t') ? '\t' : sheet.delim).rows;
+    if (!block.length) return;
+    const h = block.length;
+    const w = Math.max(1, ...block.map((row) => row.length));
+    let outH = h, outW = w;
+    if (sheetRangeIsMulti() && (b.r2 - b.r1 + 1) % h === 0 && (b.c2 - b.c1 + 1) % w === 0) {
+      outH = b.r2 - b.r1 + 1; outW = b.c2 - b.c1 + 1;
+    }
+    ensureSheetSize(b.r1 + outH, b.c1 + outW);
+    pushUndoSnapshot(true);
+    if (internal && internal.cut && internal.tabId === tab.id) {
+      for (let r = internal.r1; r <= internal.r2; r++) {
+        for (let c = internal.c1; c <= internal.c2; c++) if (sheet.rows[r]) sheet.rows[r][c] = '';
+      }
+    }
+    for (let dr = 0; dr < outH; dr++) {
+      for (let dc = 0; dc < outW; dc++) {
+        const sr = dr % h, sc = dc % w;
+        let v = block[sr][sc] ?? '';
+        if (internal && !internal.cut && isSheetFormulaText(v)) {
+          v = shiftFormulaRefs(v, (b.r1 + dr) - (internal.r1 + sr), (b.c1 + dc) - (internal.c1 + sc));
+        }
+        sheet.rows[b.r1 + dr][b.c1 + dc] = v;
+      }
+    }
+    if (internal && internal.cut) sheetClip = null;
+    commitSheetToText();
+    renderSheet();
+    selectSheetCell(b.r1, b.c1, false);
+    if (outH > 1 || outW > 1) {
+      setSheetRange(b.r1, b.c1, b.r1 + outH - 1, b.c1 + outW - 1);
+      sheetRangeEnd = { r: b.r1 + outH - 1, c: b.c1 + outW - 1 };
+    } else clearSheetRange();
+    showToast(outH * outW > 1 ? `${outH}行×${outW}列を貼り付けました` : '貼り付けました');
+  }
+  function copySheetSelection(cut) {
+    const b = sheetSelectionBounds();
+    const raw = [];
+    for (let r = b.r1; r <= b.r2; r++) {
+      const row = [];
+      for (let c = b.c1; c <= b.c2; c++) row.push(sheet.rows[r]?.[c] ?? '');
+      raw.push(row);
+    }
+    const text = sheetSelectionText();
+    sheetClip = { text: normalizeClipText(text), raw, ...b, cut: !!cut, tabId: getActiveTab().id };
+    renderSheet();
+    selectSheetCell(sheet.selR, sheet.selC, false);
+    return text;
+  }
+
+  // キーボード入力の受け口（PCのみ）。日本語入力(IME)の変換を受けるため、
+  // 選択セルの位置に置いた透明なtextareaにフォーカスし、変換中だけ見えるようにする。
+  const sheetKeySink = document.createElement('textarea');
+  sheetKeySink.className = 'sheet-key-sink';
+  sheetKeySink.setAttribute('autocomplete', 'off');
+  sheetKeySink.setAttribute('autocapitalize', 'off');
+  sheetKeySink.setAttribute('aria-label', 'セル入力');
+  sheetKeySink.spellcheck = false;
+  sheetKeySink.rows = 1;
+  sheetScroll.appendChild(sheetKeySink);
+  function positionSheetKeySink() {
+    if (!sheet) return;
+    const td = sheetTable.querySelector(`td[data-r="${sheet.selR}"][data-c="${sheet.selC}"]`);
+    const rect = (td || sheetScroll).getBoundingClientRect();
+    sheetKeySink.style.left = rect.left + 'px';
+    sheetKeySink.style.top = rect.top + 'px';
+    sheetKeySink.style.width = Math.max(40, rect.width) + 'px';
+    sheetKeySink.style.minHeight = Math.max(30, rect.height) + 'px';
+  }
+  function focusSheetGrid() {
+    // セルを編集中・関数入力中はフォーカスを奪わない（遅れて届く呼び出しで確定されないように）
+    if (sheetTable.querySelector('.sheet-cell-input') || sheetFormulaEdit) return;
+    if (sheetLastPointer === 'touch') { sheetScroll.focus({ preventScroll: true }); return; }
+    positionSheetKeySink();
+    sheetKeySink.focus({ preventScroll: true });
+  }
+  sheetKeySink.addEventListener('compositionstart', () => {
+    positionSheetKeySink();
+    sheetKeySink.classList.add('composing');
+  });
+  sheetKeySink.addEventListener('compositionend', () => {
+    const v = sheetKeySink.value;
+    sheetKeySink.value = '';
+    sheetKeySink.classList.remove('composing');
+    if (v && sheet) startSheetCellEdit(v);
+  });
+  sheetKeySink.addEventListener('input', (e) => {
+    if (e.isComposing || sheetKeySink.classList.contains('composing')) return;
+    const v = sheetKeySink.value;
+    sheetKeySink.value = '';
+    if (v && sheet) startSheetCellEdit(v);
+  });
+  // タッチで「選択中のセルをもう一度タップ」したかは、押した瞬間の状態で判定する
+  // （編集中に別セルをタップした場合、確定→選択が先に起きるため）
+  let sheetTapOnSelected = null;
+  let sheetSkipCellClick = 0; // 関数確定に使ったタップの後続clickを1回だけ捨てる
+  document.addEventListener('pointerdown', (e) => {
+    sheetLastPointer = e.pointerType === 'mouse' ? 'mouse' : 'touch';
+    const td = sheet && e.target.closest && e.target.closest('#sheetTable td[data-r]');
+    sheetTapOnSelected = td && !sheetTable.querySelector('.sheet-cell-input') && !sheetRangeIsMulti() &&
+      Number(td.dataset.r) === sheet.selR && Number(td.dataset.c) === sheet.selC ? td : null;
+  }, true);
   function setSheetRange(r1, c1, r2, c2) {
     sheetRange = {
       r1: Math.min(r1, r2), c1: Math.min(c1, c2),
       r2: Math.max(r1, r2), c2: Math.max(c1, c2)
     };
-    sheetTable.querySelectorAll('td.sheet-in-range').forEach((el) => el.classList.remove('sheet-in-range'));
-    sheetTable.querySelectorAll('td[data-r]').forEach((td) => {
-      const r = Number(td.dataset.r);
-      const c = Number(td.dataset.c);
-      if (r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2) {
-        td.classList.add('sheet-in-range');
-      }
-    });
-    renderAutofillHandle();
+    paintSheetRange();
   }
   function clearSheetRange() {
     sheetRange = null;
     sheetRangeAxisHint = null;
-    sheetTable.querySelectorAll('td.sheet-in-range').forEach((el) => el.classList.remove('sheet-in-range'));
+    sheetRangeEnd = null;
+    paintSheetRange();
+  }
+  // 描画済みセル・見出しの範囲表示だけを更新（表全体は描き直さない）
+  const SHEET_EDGE_CLASSES = ['sheet-rng-t', 'sheet-rng-b', 'sheet-rng-l', 'sheet-rng-r'];
+  function paintSheetRange() {
+    const R = sheetRange;
+    sheetTable.querySelectorAll('td.sheet-in-range').forEach((el) => el.classList.remove('sheet-in-range', ...SHEET_EDGE_CLASSES));
+    sheetTable.querySelectorAll('.sheet-head-in-range').forEach((el) => el.classList.remove('sheet-head-in-range'));
+    if (R) {
+      sheetTable.querySelectorAll('td[data-r]').forEach((td) => {
+        const r = Number(td.dataset.r);
+        const c = Number(td.dataset.c);
+        if (r >= R.r1 && r <= R.r2 && c >= R.c1 && c <= R.c2) {
+          td.classList.add('sheet-in-range');
+          const edge = sheetRangeEdgeClass(r, c);
+          if (edge) td.classList.add(...edge.split(' '));
+        }
+      });
+      sheetTable.querySelectorAll('thead th[data-col]').forEach((th) => {
+        const c = Number(th.dataset.col);
+        if (c >= R.c1 && c <= R.c2) th.classList.add('sheet-head-in-range');
+      });
+      sheetTable.querySelectorAll('th[data-row]').forEach((th) => {
+        const r = Number(th.dataset.row);
+        if (r >= R.r1 && r <= R.r2) th.classList.add('sheet-head-in-range');
+      });
+    }
     renderAutofillHandle();
+    if (sheet) updateStatusBar();
   }
   tableView.addEventListener('pointerdown', (e) => {
     if (!sheet) return;
@@ -4538,15 +5149,31 @@
     if (feInput && isFormulaEditValue(feInput.value)) return;
     if (!sheetRangeMode && e.pointerType !== 'mouse') return;
     if (td.querySelector('.sheet-cell-input')) return;
+    if (e.target.closest('.sheet-autofill-handle')) return;
+    if (sheetTable.querySelector('.sheet-cell-input')) return; // 編集中は確定→選択の流れに任せる
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const r = Number(td.dataset.r), c = Number(td.dataset.c);
     sheetRangeAxisHint = null;
-    sheetRangeDrag = { r: Number(td.dataset.r), c: Number(td.dataset.c),
-      moved: false, mode: sheetRangeMode, lastX: e.clientX, lastY: e.clientY, timer: null };
+    if (e.shiftKey) {
+      extendSheetRange(r, c, false);
+    } else {
+      clearSheetRange();
+      selectSheetCell(r, c, false);
+    }
+    // 起点は常にアクティブセル（Shift+クリック後のドラッグも同じ起点から）
+    sheetRangeDrag = { r: sheet.selR, c: sheet.selC,
+      moved: e.shiftKey, mode: sheetRangeMode, lastX: e.clientX, lastY: e.clientY, timer: null };
     if (sheetRangeMode) {
       e.preventDefault();
       e.stopPropagation();
-      setSheetRange(sheetRangeDrag.r, sheetRangeDrag.c, sheetRangeDrag.r, sheetRangeDrag.c);
     }
+    if (e.pointerType === 'mouse') setTimeout(focusSheetGrid, 0);
   }, true);
+  // マウスでの文字選択（青い反転）を出さない
+  sheetTable.addEventListener('mousedown', (e) => {
+    if (sheetLastPointer !== 'mouse' || sheetTable.querySelector('.sheet-cell-input')) return;
+    if (e.target.closest('td[data-r]') && !e.target.closest('.sheet-autofill-handle')) e.preventDefault();
+  });
   function updateSheetRangeFromPoint(x, y) {
     if (!sheetRangeDrag) return;
     const el = document.elementFromPoint(x, y);
@@ -4555,7 +5182,10 @@
     const r = Number(td.dataset.r);
     const c = Number(td.dataset.c);
     if (r !== sheetRangeDrag.r || c !== sheetRangeDrag.c) sheetRangeDrag.moved = true;
-    if (sheetRangeDrag.moved) setSheetRange(sheetRangeDrag.r, sheetRangeDrag.c, r, c);
+    if (sheetRangeDrag.moved) {
+      setSheetRange(sheetRangeDrag.r, sheetRangeDrag.c, r, c);
+      sheetRangeEnd = { r, c };
+    }
   }
   // ドラッグ中、表の端に寄せたら自動スクロールして範囲を伸ばせるようにする
   // （数式ピック／オートフィルと同じ形。仮想化で画面外のセルは描かれていないため、
@@ -4596,6 +5226,56 @@
   }
   window.addEventListener('pointerup', endSheetRangeDrag);
   window.addEventListener('pointercancel', endSheetRangeDrag);
+  // タッチ：セルを長押し（約0.4秒）してからなぞると範囲選択。
+  // 長押し前に指が動いたら通常のスクロール。範囲選択ボタンも従来どおり使える。
+  let sheetLongPress = null;
+  sheetScroll.addEventListener('touchstart', (e) => {
+    if (!sheet || e.touches.length !== 1 || sheetRangeMode || sheetFormulaEdit) { sheetLongPress = null; return; }
+    const td = e.target.closest && e.target.closest('td[data-r]');
+    if (!td || td.querySelector('.sheet-cell-input') || sheetTable.querySelector('.sheet-cell-input')) return;
+    if (e.target.closest('.sheet-autofill-handle, .sheet-filter-btn')) return;
+    const fe = formulaEditingInput();
+    if (fe && isFormulaEditValue(fe.value)) return;
+    const t = e.touches[0];
+    const lp = { x: t.clientX, y: t.clientY, active: false, timer: null };
+    lp.timer = setTimeout(() => {
+      if (sheetLongPress !== lp) return;
+      lp.active = true;
+      const r = Number(td.dataset.r), c = Number(td.dataset.c);
+      const inRange = sheetRange && r >= sheetRange.r1 && r <= sheetRange.r2 && c >= sheetRange.c1 && c <= sheetRange.c2;
+      if (!inRange && !(r === sheet.selR && c === sheet.selC)) { clearSheetRange(); selectSheetCell(r, c, false); }
+      sheetRangeDrag = { r: sheet.selR, c: sheet.selC, moved: false, mode: true,
+        lastX: lp.x, lastY: lp.y, timer: null };
+      document.body.classList.add('sheet-longpress');
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) {} }
+    }, 400);
+    sheetLongPress = lp;
+  }, { passive: true });
+  sheetScroll.addEventListener('touchmove', (e) => {
+    const lp = sheetLongPress;
+    if (!lp) return;
+    if (!lp.active) {
+      const t = e.touches[0];
+      if (!t || Math.hypot(t.clientX - lp.x, t.clientY - lp.y) > 8) { clearTimeout(lp.timer); sheetLongPress = null; }
+      return;
+    }
+    if (e.cancelable) e.preventDefault(); // 範囲選択中は画面をスクロールさせない
+  }, { passive: false });
+  const endLongPress = () => {
+    const lp = sheetLongPress;
+    if (!lp) return;
+    clearTimeout(lp.timer);
+    sheetLongPress = null;
+    if (lp.active) {
+      document.body.classList.remove('sheet-longpress');
+      suppressSheetClickUntil = Date.now() + 400;
+    }
+  };
+  sheetScroll.addEventListener('touchend', endLongPress);
+  sheetScroll.addEventListener('touchcancel', endLongPress);
+  sheetScroll.addEventListener('contextmenu', (e) => {
+    if ((sheetLongPress && sheetLongPress.active) || document.body.classList.contains('sheet-longpress')) e.preventDefault();
+  });
   // Excel式フィルタ：範囲を見出しにすると見出しセルの右下に▼（列を絞る場合は▶）が付き、
   // それをタップするとモーダル的なチェックリスト＋検索ボックスが出る
   function segDistinctValues(axis, header, index) {
@@ -4922,31 +5602,22 @@
       `.sheet-filter-btn[data-seg-idx="${segIdx}"][data-seg-index="${index}"]`) || fbtn;
     openSegFilterPopover(segIdx, index, anchor);
   }
+  // 列見出し／行見出し：Excelと同じく列（行）全体を選ぶだけ。
+  // Shift+クリックで複数列（行）へ拡張。絞り込みは選んだ後に「フィルター」ボタンで。
+  let sheetHeadShift = false;
   function handleSheetColHead(colHead) {
     const c = Number(colHead.dataset.col);
-    selectSheetCell(0, c, false);
-    setSheetRange(0, c, sheet.rows.length - 1, c);
-    sheetRangeAxisHint = 'row';
-    // すでにその列に見出し（▼）がある場合は範囲フィルタを壊さず選択だけする
-    const covered = sheetFilterSegments().some((seg) =>
-      seg.axis === 'row' && seg.header === 0 && c >= seg.from && c <= seg.to);
-    if (!covered && ensureSegHeader(segSpecForRange())) segHeaderToast(segSpecForRange());
-    renderSheet();
-    selectSheetCell(0, c, false);
-    scheduleSave();
+    if (sheetHeadShift && sheetRange && sheetRangeAxisHint === 'row') selectSheetColumns(sheet.selC, c);
+    else { clearSheetRange(); selectSheetColumns(c, c); }
+    focusSheetGrid();
   }
   function handleSheetRowHead(rowHead) {
     const r = Number(rowHead.dataset.row);
-    selectSheetCell(r, 0, false);
-    setSheetRange(r, 0, r, sheet.cols - 1);
-    sheetRangeAxisHint = 'col';
-    const covered = sheetFilterSegments().some((seg) =>
-      seg.axis === 'col' && seg.header === 0 && r >= seg.from && r <= seg.to);
-    if (!covered && ensureSegHeader(segSpecForRange())) segHeaderToast(segSpecForRange());
-    renderSheet();
-    selectSheetCell(r, 0, false);
-    scheduleSave();
+    if (sheetHeadShift && sheetRange && sheetRangeAxisHint === 'col') selectSheetRows(sheet.selR, r);
+    else { clearSheetRange(); selectSheetRows(r, r); }
+    focusSheetGrid();
   }
+  tableView.addEventListener('pointerdown', (e) => { sheetHeadShift = e.shiftKey; }, true);
   // ドラッグ直後のタップはブラウザがclickを出さないことがあるため、
   // 表のボタン／見出しはタッチのpointerupでも確定し、後続clickは二重実行防止で捨てる
   let sheetTapCandidate = null;
@@ -4990,10 +5661,26 @@
     if (td) {
       if (formulaPick && document.activeElement === formulaPick.input) return; // 参照ピック直後のクリック
       if (td.querySelector('.sheet-cell-input')) return; // 編集中セルのカーソル移動
-      // シングルタップでそのまま編集に入る
+      if (e.target.closest('.sheet-autofill-handle')) return;
+      if (sheetSkipCellClick) {
+        const recent = Date.now() - sheetSkipCellClick < 800;
+        sheetSkipCellClick = 0;
+        if (recent) return;
+      }
+      const r = Number(td.dataset.r), c = Number(td.dataset.c);
+      // マウスは押した時点で選択済み（ダブルクリックで編集）
+      if (sheetLastPointer === 'mouse') { focusSheetGrid(); return; }
+      if (sheetRangeMode) return;
+      // タッチ：1回目のタップで選択、選択中のセルをもう一度タップすると編集（Excelモバイル）
+      if (sheetTapOnSelected && r === sheet.selR && c === sheet.selC && !sheetRangeIsMulti()) {
+        sheetTapOnSelected = null;
+        startSheetCellEdit();
+        return;
+      }
+      if (r === sheet.selR && c === sheet.selC) return; // 編集の確定でこのセルが選ばれた直後
       clearSheetRange();
-      selectSheetCell(Number(td.dataset.r), Number(td.dataset.c), false);
-      startSheetCellEdit();
+      selectSheetCell(r, c, false);
+      focusSheetGrid();
       return;
     }
     const colHead = e.target.closest('thead th[data-col]');
@@ -5001,66 +5688,98 @@
     const rowHead = e.target.closest('th[data-row]');
     if (rowHead && sheet) handleSheetRowHead(rowHead);
   });
+  // ダブルクリックで編集（カーソルは末尾＝Excelの編集モード）
+  tableView.addEventListener('dblclick', (e) => {
+    if (!sheet || sheetLastPointer !== 'mouse') return;
+    const td = e.target.closest('td[data-r]');
+    if (!td || td.querySelector('.sheet-cell-input') || e.target.closest('.sheet-autofill-handle')) return;
+    const fe = formulaEditingInput();
+    if (fe && isFormulaEditValue(fe.value)) return;
+    e.preventDefault();
+    selectSheetCell(Number(td.dataset.r), Number(td.dataset.c), false);
+    startSheetCellEdit();
+  });
+  // 選択中（編集していない）のキー操作：Excel準拠
   sheetScroll.addEventListener('keydown', (e) => {
-    if (!sheet || e.target.closest('input, textarea')) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-      e.preventDefault();
-      if (e.shiftKey) performRedo(true); else performUndo(true);
+    if (!sheet) return;
+    if (e.target !== sheetKeySink && e.target.closest('input, textarea')) return;
+    if (e.isComposing || e.keyCode === 229) return; // 日本語入力の開始は受け口textareaへ
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const done = () => e.preventDefault();
+    if (mod && key === 'z') { done(); if (e.shiftKey) performRedo(true); else performUndo(true); return; }
+    if (mod && key === 'y') { done(); performRedo(true); return; }
+    const arrows = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+    if (arrows[e.key] && !e.altKey) {
+      done();
+      const [dr, dc] = arrows[e.key];
+      if (e.shiftKey) {
+        const from = sheetRangeEnd || { r: sheet.selR, c: sheet.selC };
+        const to = mod ? sheetJumpTarget(from.r, from.c, dr, dc) : sheetStepTarget(from.r, from.c, dr, dc);
+        extendSheetRange(to.r, to.c);
+      } else {
+        clearSheetRange();
+        const to = mod ? sheetJumpTarget(sheet.selR, sheet.selC, dr, dc) : sheetStepTarget(sheet.selR, sheet.selC, dr, dc);
+        selectSheetCell(to.r, to.c);
+      }
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-      e.preventDefault();
-      performRedo(true);
+    if (e.key === 'Home' || (e.key === 'End' && mod)) {
+      done();
+      const to = e.key === 'End' ? sheetLastUsedCell()
+        : { r: mod ? nearestVisibleSheetRow(0) : (sheetRangeEnd || { r: sheet.selR }).r, c: nearestVisibleSheetCol(0) };
+      if (e.shiftKey) extendSheetRange(to.r, to.c);
+      else { clearSheetRange(); selectSheetCell(to.r, to.c); }
       return;
     }
-    const moves = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
-    if (moves[e.key]) {
-      e.preventDefault();
-      moveSheetCell(moves[e.key][0], moves[e.key][1]);
-    } else if (e.key === 'Tab') {
-      e.preventDefault();
-      moveSheetCell(0, e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Enter' || e.key === 'F2') {
-      e.preventDefault();
-      startSheetCellEdit();
-    } else if (e.key === 'Delete' || e.key === 'Backspace') {
-      e.preventDefault();
-      if (sheetRange) { clearSheetSelection(); selectSheetCell(sheet.selR, sheet.selC, false); }
-      else if (setSheetCell(sheet.selR, sheet.selC, '')) { renderSheet(); selectSheetCell(sheet.selR, sheet.selC, false); }
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-      e.preventDefault();
-      selectAllText();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-      e.preventDefault();
-      editCopy(false);
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
-      e.preventDefault();
-      editCopy(true);
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault();
-      startSheetCellEdit(e.key);
+    if (e.key === 'PageDown' || e.key === 'PageUp') {
+      done();
+      const zoom = parseFloat(sheetTable.style.zoom) || 1;
+      const page = Math.max(1, Math.floor(sheetScroll.clientHeight / (38 * zoom)) - 1);
+      const dr = e.key === 'PageDown' ? 1 : -1;
+      let at = e.shiftKey ? (sheetRangeEnd || { r: sheet.selR, c: sheet.selC }) : { r: sheet.selR, c: sheet.selC };
+      for (let i = 0; i < page; i++) at = sheetStepTarget(at.r, at.c, dr, 0);
+      if (e.shiftKey) extendSheetRange(at.r, at.c);
+      else { clearSheetRange(); selectSheetCell(at.r, at.c); }
+      return;
     }
+    if (e.key === 'Enter' && !mod && !e.altKey) { done(); advanceSheetActive(e.shiftKey ? -1 : 1, 0); return; }
+    if (e.key === 'Tab') { done(); advanceSheetActive(0, e.shiftKey ? -1 : 1); return; }
+    if (e.key === 'F2') { done(); startSheetCellEdit(); return; }
+    if (e.key === 'Escape') {
+      done();
+      if (sheetClip) { clearSheetClip(); renderSheet(); selectSheetCell(sheet.selR, sheet.selC, false); }
+      else clearSheetRange();
+      return;
+    }
+    if (e.key === 'Delete') {
+      done();
+      clearSheetSelection();
+      selectSheetCell(sheet.selR, sheet.selC, false);
+      return;
+    }
+    if (e.key === 'Backspace') { done(); startSheetCellEdit(''); return; } // アクティブセルを消して入力開始
+    if (key === ' ' && mod && !e.shiftKey) { done(); selectSheetColumns(sheet.selC, sheet.selC); return; }
+    if (key === ' ' && e.shiftKey && !mod) { done(); selectSheetRows(sheet.selR, sheet.selR); return; }
+    if (mod && key === 'a') { done(); selectAllText(); return; }
+    if (mod && key === 'c') { done(); editCopy(false); return; }
+    if (mod && key === 'x') { done(); editCopy(true); return; }
+    if (mod && key === 'd') { done(); fillSheetDirection('down'); return; }
+    if (mod && key === 'r') { done(); fillSheetDirection('right'); return; }
+    if (e.key.length === 1 && !mod && !e.altKey) { done(); startSheetCellEdit(e.key); }
   });
   // Excel等からコピーした複数セル（TSV）を選択セル起点に貼り付け
   tableView.addEventListener('paste', (e) => {
-    if (!sheet || e.target.closest('input, textarea')) return;
+    if (!sheet || (e.target !== sheetKeySink && e.target.closest('input, textarea'))) return;
     const text = e.clipboardData && e.clipboardData.getData('text');
     if (!text) return;
     e.preventDefault();
     e.stopPropagation();
-    const { rows } = parseDelimited(text, text.includes('\t') ? '\t' : sheet.delim);
-    sheetStructuralChange(() => {
-      rows.forEach((row, dr) => {
-        const r = sheet.selR + dr;
-        while (sheet.rows.length <= r) sheet.rows.push(Array(sheet.cols).fill(''));
-        row.forEach((v, dc) => { sheet.rows[r][sheet.selC + dc] = v; });
-      });
-    });
-    showToast(`${rows.length}行を貼り付けました`);
+    pasteIntoSheet(text);
   });
   // Enter／Escape／✓／✕ で確定・取消した直後の change（blur時）で
   // 移動先セルへ式を書き込んだり途中式を確定したりしないための抑止
-  function commitFormulaEdit(moveDown = true) {
+  function commitFormulaEdit(moveDown = true, dir = 1) {
     if (!sheet) return;
     suppressSheetFormulaChange = true;
     const target = sheetFormulaEdit || { r: sheet.selR, c: sheet.selC };
@@ -5069,9 +5788,9 @@
     endFormulaPick();
     setSheetFormulaEdit(false);
     selectSheetCell(target.r, target.c, false);
-    if (moveDown && sheet.selR === beforeR) moveSheetCell(1, 0);
+    if (moveDown && sheet.selR === beforeR) advanceSheetActive(dir, 0);
     sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
-    sheetScroll.focus();
+    focusSheetGrid();
     setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
   }
   function cancelFormulaEdit() {
@@ -5082,14 +5801,20 @@
     setSheetFormulaEdit(false);
     selectSheetCell(target.r, target.c, false);
     sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
-    sheetScroll.focus();
+    focusSheetGrid();
     setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
   }
   sheetFormulaInput.addEventListener('keydown', (e) => {
     if (!sheet) return;
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      commitFormulaEdit(true);
+      const fr = (sheetFormulaEdit || { r: sheet.selR }).r, fc = (sheetFormulaEdit || { c: sheet.selC }).c;
+      commitFormulaEdit(false);
+      fillSheetRangeWith(sheet.rows[fr][fc] ?? '', fr, fc);
+    } else if (e.key === 'Enter' && !e.altKey) {
+      e.preventDefault();
+      commitFormulaEdit(true, e.shiftKey ? -1 : 1);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       cancelFormulaEdit();
@@ -5602,7 +6327,10 @@
     const rows = [];
     for (let r = b.r1; r <= b.r2; r++) {
       const cells = [];
-      for (let c = b.c1; c <= b.c2; c++) cells.push(esc(sheet.rows[r]?.[c] ?? ''));
+      for (let c = b.c1; c <= b.c2; c++) {
+        const raw = sheet.rows[r]?.[c] ?? '';
+        cells.push(esc(isSheetFormulaText(raw) ? sheetDisplayValue(r, c) : raw));
+      }
       rows.push(cells.join('\t'));
     }
     return rows.join('\n');
@@ -5620,10 +6348,10 @@
   }
   async function editCopy(cut) {
     if (isTableMode() && sheet) {
-      const ok = await writeClipboardText(sheetSelectionText());
-      if (!ok) { showToast('コピーできませんでした'); return; }
-      if (cut) clearSheetSelection();
-      showToast(cut ? '切り取りました' : 'コピーしました');
+      // Excel同様、切り取りは貼り付けた時点で元を消す（それまで点線で囲む）
+      const ok = await writeClipboardText(copySheetSelection(cut));
+      if (!ok) { clearSheetClip(); renderSheet(); showToast('コピーできませんでした'); return; }
+      showToast(cut ? '切り取りました（貼り付け先を選んで貼り付け）' : 'コピーしました');
       return;
     }
     const { start, end } = currentEditRange();
@@ -5644,17 +6372,8 @@
     }
     if (!text) { showToast('クリップボードが空です'); return; }
     if (isTableMode() && sheet) {
-      // 通常の貼り付け（Ctrl+V）と同じく引用符付きTSV/CSVとして読む。
-      // 単純なタブ・改行分割だとExcelからコピーしたセル内改行が割れる。
-      const { rows } = parseDelimited(text, text.includes('\t') ? '\t' : sheet.delim);
-      ensureSheetSize(sheet.selR + rows.length, sheet.selC + Math.max(...rows.map((r) => r.length)));
-      pushUndoSnapshot(true);
-      rows.forEach((cells, dr) => cells.forEach((value, dc) => {
-        sheet.rows[sheet.selR + dr][sheet.selC + dc] = value;
-      }));
-      commitSheetToText();
-      renderSheet();
-      showToast('貼り付けました');
+      // 通常の貼り付け（Ctrl+V）と同じく引用符付きTSV/CSVとして読む
+      pasteIntoSheet(text);
       return;
     }
     const { start, end } = currentEditRange();
@@ -5683,7 +6402,8 @@
       const c2 = Math.max(0, (used[0] ? used[0].length : 1) - 1);
       selectSheetCell(0, 0, false);
       setSheetRange(0, 0, r2, c2);
-      sheetScroll.focus();
+      sheetRangeEnd = { r: r2, c: c2 };
+      focusSheetGrid();
       return;
     }
     editor.setSelectionRange(0, editor.value.length, 'forward');
@@ -7216,6 +7936,7 @@
     const beforeIds = new Set(tabs.map((t) => t.id));
 
     let opened = 0;
+    let assetCount = 0;
     const skipped = [];
     let firstOpenedId = null;
 
@@ -7227,6 +7948,12 @@
           const entries = await unzipEntries(bytes);
           for (const entry of entries) {
             const base = entry.name.split('/').pop();
+            if (entry.bytes.length <= MAX_FILE_BYTES && !/\.zip$/i.test(base) &&
+                (isProbablyBinary(entry.bytes) || ASSET_EXT_RE.test(base))) {
+              addHtmlAsset(entry.name, entry.bytes, false); // HTMLプレビュー・ZIP保存用に保持
+              assetCount++;
+              continue;
+            }
             if (entry.bytes.length > MAX_FILE_BYTES || isProbablyBinary(entry.bytes) || /\.zip$/i.test(base)) {
               skipped.push(base);
               continue;
@@ -7235,6 +7962,9 @@
             if (!firstOpenedId) firstOpenedId = tab.id;
             opened++;
           }
+        } else if (bytes.length <= MAX_FILE_BYTES && ASSET_EXT_RE.test(file.name)) {
+          addHtmlAsset(file.name, bytes, false); // 画像など：HTMLプレビュー用に保持
+          assetCount++;
         } else if (bytes.length > MAX_FILE_BYTES) {
           skipped.push(file.name + '（大きすぎます）');
         } else if (isProbablyBinary(bytes) && !(bytes[0] === 0xff && bytes[1] === 0xfe) && !(bytes[0] === 0xfe && bytes[1] === 0xff)) {
@@ -7250,7 +7980,13 @@
       }
     }
 
+    if (assetCount) saveHtmlAssets();
     if (opened === 0) {
+      if (assetCount) {
+        showToast(`画像など${assetCount}件をHTMLプレビュー用に保持しました`);
+        if (isHtmlMode()) loadHtmlFrame(getActiveTab(), true);
+        return;
+      }
       showToast('開けるファイルがありませんでした' + (skipped.length ? '：' + skipped.join('、') : ''));
       return;
     }
@@ -7259,7 +7995,8 @@
     }
     switchTab(firstOpenedId);
     scheduleSave();
-    showToast(`${opened}件を開きました` + (skipped.length ? `／除外：${skipped.join('、')}` : ''));
+    showToast(`${opened}件を開きました` + (assetCount ? `（画像など${assetCount}件はHTMLプレビュー用に保持）` : '') +
+      (skipped.length ? `／除外：${skipped.join('、')}` : ''));
   }
 
   async function requestOpenFiles() {
@@ -7297,6 +8034,7 @@
   }
 
   async function overwriteSave(tab) {
+    flushHtmlFrame();
     const handle = fileHandles.get(tab.id);
     if (!handle) return false;
     try {
@@ -7356,6 +8094,7 @@
 
   function openSaveModal(initialMode = 'single') {
     if (sheetFormulaEdit) commitFormulaEdit(false);
+    flushHtmlFrame();
     saveWorkspaceImmediate();
     const activeTab = getActiveTab();
     const { filename, detected } = suggestFilenameForTab(activeTab);
@@ -7404,6 +8143,11 @@
       zipTabList.appendChild(row);
     });
 
+    const zipAssetsRow = document.getElementById('zipAssetsRow');
+    zipAssetsRow.classList.toggle('hidden', htmlAssets.size === 0);
+    document.getElementById('zipAssetsLabel').textContent =
+      `画像などテキスト以外のファイルも含める（${htmlAssets.size}件）`;
+
     const canOverwrite = fileHandles.has(activeTab.id);
     btnOverwriteSave.classList.toggle('hidden', !canOverwrite);
     btnDownloadSingle.classList.toggle('primary', !canOverwrite);
@@ -7438,6 +8182,11 @@
     statusSelection.textContent = compRange && compRange.end > compRange.start
       ? `変換中:${compRange.end - compRange.start}`
       : selLen > 0 ? `選択:${selLen}` : '';
+    if (isTableMode() && sheet) {
+      const stats = sheetRangeStatsText();
+      statusSelection.textContent = stats;
+      statusSelection.title = stats;
+    }
     statusLength.textContent = `${val.length}文字`;
 
     const detected = detectLanguageAndExt(val);
@@ -7712,9 +8461,9 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') saveWorkspaceImmediate();
+    if (document.visibilityState === 'hidden') { flushHtmlFrame(); saveWorkspaceImmediate(); }
   });
-  window.addEventListener('pagehide', saveWorkspaceImmediate);
+  window.addEventListener('pagehide', () => { flushHtmlFrame(); saveWorkspaceImmediate(); });
 
   btnSelectLock.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -7874,11 +8623,18 @@
       return;
     }
 
+    if (htmlAssets.size && document.getElementById('zipIncludeAssets').checked) {
+      const names = new Set(files.map((f) => f.name));
+      htmlAssets.forEach((bytes, p) => {
+        if (!names.has(p)) files.push({ name: p, content: '', contentBytes: bytes, tab: null, asset: true });
+      });
+    }
+
     let zname = zipFilename.value.trim() || 'workspace.zip';
     if (!zname.toLowerCase().endsWith('.zip')) zname += '.zip';
 
     for (const f of files) {
-      if (/\.xlsx$/i.test(f.name)) {
+      if (f.tab && /\.xlsx$/i.test(f.name)) {
         const blob = await buildXlsxBlob(f.tab,
           f.tab.id === activeTabId ? undefined : f.content);
         f.contentBytes = new Uint8Array(await blob.arrayBuffer());
@@ -7886,7 +8642,7 @@
     }
     const zipBlob = await createZipBlob(files);
     triggerDownload(zipBlob, zname);
-    files.forEach((f) => { if (!/\.xlsx$/i.test(f.name)) markTabSaved(f.tab, f.name); });
+    files.forEach((f) => { if (f.tab && !/\.xlsx$/i.test(f.name)) markTabSaved(f.tab, f.name); });
     saveModal.classList.add('hidden');
     showToast(`「${zname}」に${files.length}件を保存しました`);
   });
@@ -7990,6 +8746,7 @@
     document.getElementById('menuLineNumbers').classList.toggle('checked', showLineNumbers);
     document.getElementById('menuSelectLock').classList.toggle('checked', isSelectLocked);
     document.getElementById('menuTableView').classList.toggle('checked', !!(tab && tab.viewMode === 'table'));
+    document.getElementById('menuHtmlView').classList.toggle('checked', !!(tab && tab.viewMode === 'html'));
     document.getElementById('menuVertical').classList.toggle('checked', isVertical);
     document.getElementById('menuWhitespace').classList.toggle('checked', showWhitespace);
     document.getElementById('menuPinLine').classList.toggle('checked', !!(tab && tab.pinnedLine));
@@ -8075,6 +8832,7 @@
       case 'lineNumbers': setLineNumbersVisible(!showLineNumbers); break;
       case 'wrap': toggleWordWrap(); break;
       case 'tableView': setTableView(!(tab && tab.viewMode === 'table')); break;
+      case 'htmlView': setHtmlView(!(tab && tab.viewMode === 'html')); break;
       case 'vertical': setVertical(!isVertical); break;
       case 'whitespace':
         showWhitespace = !showWhitespace;
@@ -8135,6 +8893,7 @@
     applyWordWrapUI();
 
     await loadWorkspace();
+    await loadHtmlAssets();
     updateMozcBadge();
 
     const active = getActiveTab();

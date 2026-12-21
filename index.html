@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1e2e" />
   <title>CliPage</title>
-  <link rel="manifest" href="./manifest.json?v=20261218d" />
+  <link rel="manifest" href="./manifest.json?v=20261220c" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261218d" />
+  <link rel="stylesheet" href="./style.css?v=20261220c" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -43,6 +43,7 @@
         <button id="btnWrapToggle" class="tool-btn toggle-btn active" title="文字列の折返し ON/OFF" aria-label="折返し">↩</button>
         <button id="btnFormatIndent" class="tool-btn" title="行頭揃え (自動インデント整形)" aria-label="行頭揃え">↹</button>
         <button id="btnSearchToggle" class="tool-btn toggle-btn" title="検索・置換" aria-label="検索・置換">🔍</button>
+        <button id="btnHtmlView" class="tool-btn toggle-btn" title="HTMLプレビュー・ビジュアル編集（HTML/SVGタブ）" aria-label="HTMLプレビュー・ビジュアル編集">🌐</button>
         <button id="btnTheme" class="tool-btn" title="テーマ切替" aria-label="テーマ切替">🌓</button>
       </div>
     </div>
@@ -107,6 +108,7 @@
           <button type="button" class="menu-item" data-menu-action="lineNumbers" id="menuLineNumbers">行番号</button>
           <button type="button" class="menu-item" data-menu-action="wrap" id="menuWrap">文字列の折返し</button>
           <button type="button" class="menu-item" data-menu-action="tableView" id="menuTableView">表計算表示（CSV/TSV）</button>
+          <button type="button" class="menu-item" data-menu-action="htmlView" id="menuHtmlView">HTMLプレビュー・ビジュアル編集（HTML/SVG）</button>
           <button type="button" class="menu-item" data-menu-action="vertical" id="menuVertical">縦書き</button>
           <button type="button" class="menu-item" data-menu-action="whitespace" id="menuWhitespace">空白・改行表示</button>
           <button type="button" class="menu-item" data-menu-action="pinLine" id="menuPinLine">現在の行を上部に固定</button>
@@ -117,10 +119,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-18e）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-20c）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-18e</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-20c</span>
     </nav>
 
     <!-- タブバー -->
@@ -192,6 +194,11 @@
       <div id="sheetScroll" class="sheet-scroll" tabindex="0">
         <table id="sheetTable" class="sheet-table"></table>
       </div>
+    </section>
+
+    <!-- HTMLプレビュー・ビジュアル編集（HTML/SVGタブ用。中身は htmled.html） -->
+    <section id="htmlView" class="html-view hidden" aria-label="HTMLプレビュー・ビジュアル編集">
+      <iframe id="htmlFrame" title="HTMLプレビュー・ビジュアル編集" allow="fullscreen" allowfullscreen></iframe>
     </section>
 
     <!-- エディタ領域（ハイライト背面レイヤー＋テキストエリア＋高速スクロールバー） -->
@@ -451,6 +458,8 @@
           </div>
         </div>
         <div id="zipTabList" class="zip-tab-list"></div>
+        <label id="zipAssetsRow" class="zip-assets-row hidden"><input id="zipIncludeAssets" type="checkbox" checked />
+          <span id="zipAssetsLabel">画像などテキスト以外のファイルも含める</span></label>
         <div class="modal-actions">
           <button id="btnDownloadZip" class="action-btn primary">選択したタブをZIPで保存</button>
         </div>
@@ -514,7 +523,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-18e</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-20c</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -524,6 +533,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261218d"></script>
+  <script src="./app.js?v=20261220c"></script>
 </body>
 </html>
