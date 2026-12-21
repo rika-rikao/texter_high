@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-21c';
+  const APP_VERSION = '2026-12-22b';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -2257,6 +2257,7 @@
     syncHtmlView(tab, html);
     if (table) {
       lastSheetTabId = tab.id;
+      renderSheetUxButton();
       loadSheetFromText(tab);
       renderSheet();
       // 前回のスクロール位置が残っていて選択セルが仮想描画の外なら寄せる
@@ -2690,7 +2691,7 @@
     let res;
     try {
       res = await BookKit.runMacro({
-        workerURL: 'macro-runtime.js?v=20261221c',
+        workerURL: 'macro-runtime.js?v=20261222b',
         engineSrc: sheetEngineSource(),
         book: { sheets: macroSheetSnapshot(ctx), activeId: ctx.base ? ctx.base.id : null, selection: macroSelection(ctx) },
         modules,
@@ -3224,7 +3225,7 @@ log(...) / console.log(...) … この欄に表示
     let appHtml = null;
     try {
       const [tpl, runtime, kit] = await Promise.all(['book-app.html', 'macro-runtime.js', 'book-kit.js']
-        .map((u) => fetch(u + '?v=20261221c').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
+        .map((u) => fetch(u + '?v=20261222b').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
       appHtml = BookKit.buildAppHtml(tpl, appData, { engine: sheetEngineSource(), runtime, kit });
     } catch (e) {
       showToast('単体版（index.html）を作れませんでした。表とマクロだけ書き出します');
@@ -5107,6 +5108,36 @@ ${AI_ASK_PLACEHOLDER}
     if (document.activeElement !== sheetFormulaInput) {
       sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
     }
+    fitFormulaBar();
+  }
+  // 数式バーの高さは1行のまま。セル内改行があるときは、カーソルのある行が見えるようにスクロールする
+  function fitFormulaBar() {
+    const lines = (sheetFormulaInput.value.match(/\n/g) || []).length + 1;
+    sheetFormulaInput.classList.toggle('multiline', lines > 1);
+    if (lines > 1 && document.activeElement === sheetFormulaInput) {
+      const before = sheetFormulaInput.value.slice(0, sheetFormulaInput.selectionStart);
+      const line = (before.match(/\n/g) || []).length;
+      const lh = parseFloat(getComputedStyle(sheetFormulaInput).lineHeight) || 21;
+      sheetFormulaInput.scrollTop = line * lh;
+    } else if (document.activeElement !== sheetFormulaInput) {
+      sheetFormulaInput.scrollTop = 0;
+    }
+  }
+  // 数式バーで入力中の内容を、確定前でもセルに見せる（Excel と同じ）
+  function mirrorFormulaBarToCell() {
+    if (!sheet || document.activeElement !== sheetFormulaInput) return;
+    const t = sheetFormulaEdit || { r: sheet.selR, c: sheet.selC };
+    const td = sheetTable.querySelector(`td[data-r="${t.r}"][data-c="${t.c}"]`);
+    if (!td || td.querySelector('.sheet-cell-input')) return;
+    const keep = td.querySelector('.sheet-autofill-handle');
+    td.textContent = sheetFormulaInput.value;
+    if (keep) td.appendChild(keep);
+    td.classList.add('sheet-live');
+  }
+  function clearFormulaBarMirror() {
+    if (!sheetTable.querySelector('td.sheet-live')) return;
+    renderSheet();
+    if (sheet) selectSheetCell(sheet.selR, sheet.selC, false);
   }
   function selectSheetCell(r, c, scroll = true) {
     if (!sheet) return;
@@ -5516,6 +5547,8 @@ ${AI_ASK_PLACEHOLDER}
         pendingSheetTap = null;
         clearSheetRange();
         selectSheetCell(target.r, target.c, false);
+        // タッチ操作では、そのままタップしたセルの編集に入る（確定で表が描き直され、続く click が届かないため）
+        if (sheetUxMode() === 'touch' && !sheetRangeMode) { startSheetCellEdit(); return; }
         if (refocus !== false) focusSheetGrid();
         return;
       }
@@ -5602,6 +5635,7 @@ ${AI_ASK_PLACEHOLDER}
       case 'formulaCancel': cancelFormulaEdit(); break;
       case 'xlsx': exportSheetXlsx(); break;
       case 'macro': openMacroModal(); break;
+      case 'uxMode': cycleSheetUx(); break;
       case 'record': if (macroRec.on) stopMacroRecording(); else startMacroRecording(); break;
       case 'textView': setTableView(false); break;
       case 'rangeMode': {
@@ -5873,7 +5907,8 @@ ${AI_ASK_PLACEHOLDER}
         // 確定直後の合成clickで、選んだセルが「2回目のタップ」として編集に入らないようにする
         sheetSkipCellClick = Date.now();
         sheetTapOnSelected = null;
-        focusSheetGrid();
+        if (sheetUxMode() === 'touch') startSheetCellEdit(); // タッチ操作は1タップで編集へ
+        else focusSheetGrid();
       } else {
         pendingSheetTap = { r, c };
         input.blur();
@@ -6265,12 +6300,37 @@ ${AI_ASK_PLACEHOLDER}
     sheetKeySink.value = '';
     if (v && sheet) startSheetCellEdit(v);
   });
+  // 表計算の操作モード：auto（マウス＝PC、指＝タッチ）／pc（Excel準拠）／touch（1タップで編集）
+  let sheetUxPref = 'auto';
+  try { const v = localStorage.getItem('clipage_sheet_ux'); if (v === 'pc' || v === 'touch') sheetUxPref = v; } catch (_) {}
+  function sheetUxMode() { return sheetUxPref === 'auto' ? (sheetLastPointer === 'mouse' ? 'pc' : 'touch') : sheetUxPref; }
+  function renderSheetUxButton() {
+    const btn = document.getElementById('sheetUxBtn');
+    if (!btn) return;
+    const mode = sheetUxMode();
+    const label = { pc: 'PC', touch: 'タッチ' }[mode];
+    btn.textContent = sheetUxPref === 'auto' ? `操作:自動(${label})` : `操作:${label}`;
+    btn.title = 'セル操作の方式（押すたびに 自動→PC→タッチ）\nPC：クリックで選択、ダブルクリック・F2で編集（Excel準拠）\nタッチ：1タップで編集。長押ししてなぞると範囲選択';
+    document.body.classList.toggle('sheet-ux-touch', mode === 'touch');
+    document.body.classList.toggle('sheet-ux-pc', mode === 'pc');
+  }
+  function cycleSheetUx() {
+    sheetUxPref = { auto: 'pc', pc: 'touch', touch: 'auto' }[sheetUxPref];
+    try { localStorage.setItem('clipage_sheet_ux', sheetUxPref); } catch (_) {}
+    renderSheetUxButton();
+    const mode = sheetUxMode();
+    showToast(sheetUxPref === 'auto'
+      ? `操作：自動（マウスはPC、指はタッチ。いまは${mode === 'pc' ? 'PC' : 'タッチ'}）`
+      : mode === 'pc' ? '操作：PC（クリックで選択、ダブルクリック・F2で編集）' : '操作：タッチ（1タップで編集）');
+  }
   // タッチで「選択中のセルをもう一度タップ」したかは、押した瞬間の状態で判定する
   // （編集中に別セルをタップした場合、確定→選択が先に起きるため）
   let sheetTapOnSelected = null;
   let sheetSkipCellClick = 0; // 関数確定に使ったタップの後続clickを1回だけ捨てる
   document.addEventListener('pointerdown', (e) => {
+    const prev = sheetLastPointer;
     sheetLastPointer = e.pointerType === 'mouse' ? 'mouse' : 'touch';
+    if (prev !== sheetLastPointer && sheetUxPref === 'auto') renderSheetUxButton();
     const td = sheet && e.target.closest && e.target.closest('#sheetTable td[data-r]');
     sheetTapOnSelected = td && !sheetTable.querySelector('.sheet-cell-input') && !sheetRangeIsMulti() &&
       Number(td.dataset.r) === sheet.selR && Number(td.dataset.c) === sheet.selC ? td : null;
@@ -6844,9 +6904,22 @@ ${AI_ASK_PLACEHOLDER}
         if (recent) return;
       }
       const r = Number(td.dataset.r), c = Number(td.dataset.c);
-      // マウスは押した時点で選択済み（ダブルクリックで編集）
-      if (sheetLastPointer === 'mouse') { focusSheetGrid(); return; }
+      const touchUx = sheetUxMode() === 'touch';
+      // マウスは押した時点で選択済み（PC操作：ダブルクリックで編集／タッチ操作：そのまま編集）
+      if (sheetLastPointer === 'mouse') {
+        if (touchUx && !sheetRangeIsMulti() && !sheetRangeMode) { startSheetCellEdit(); return; }
+        focusSheetGrid();
+        return;
+      }
       if (sheetRangeMode) return;
+      // タッチ操作：1回のタップで選択して編集に入る（編集中に別セルをタップしたら確定→そのセルを編集）
+      if (touchUx) {
+        sheetTapOnSelected = null;
+        if (!(r === sheet.selR && c === sheet.selC)) { clearSheetRange(); selectSheetCell(r, c, false); }
+        else clearSheetRange();
+        startSheetCellEdit();
+        return;
+      }
       // タッチ：1回目のタップで選択、選択中のセルをもう一度タップすると編集（Excelモバイル）
       if (sheetTapOnSelected && r === sheet.selR && c === sheet.selC && !sheetRangeIsMulti()) {
         sheetTapOnSelected = null;
@@ -6966,6 +7039,8 @@ ${AI_ASK_PLACEHOLDER}
     selectSheetCell(target.r, target.c, false);
     if (moveDown && sheet.selR === beforeR) advanceSheetActive(dir, 0);
     sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
+    fitFormulaBar();
+    clearFormulaBarMirror();
     focusSheetGrid();
     setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
   }
@@ -6977,6 +7052,8 @@ ${AI_ASK_PLACEHOLDER}
     setSheetFormulaEdit(false);
     selectSheetCell(target.r, target.c, false);
     sheetFormulaInput.value = sheet.rows[sheet.selR][sheet.selC] ?? '';
+    fitFormulaBar();
+    clearFormulaBarMirror();
     focusSheetGrid();
     setTimeout(() => { suppressSheetFormulaChange = false; }, 0);
   }
@@ -7068,6 +7145,11 @@ ${AI_ASK_PLACEHOLDER}
   function editorLineHeightPx() {
     return parseFloat(getComputedStyle(editor).lineHeight) || 23.25;
   }
+  sheetFormulaInput.addEventListener('input', () => { fitFormulaBar(); mirrorFormulaBarToCell(); });
+  sheetFormulaInput.addEventListener('blur', () => {
+    // 確定せずに離れたら（Esc・別セルなど）、セルの表示を元に戻す
+    setTimeout(() => { if (document.activeElement !== sheetFormulaInput && !sheetFormulaEdit) clearFormulaBarMirror(); }, 0);
+  });
   sheetFormulaInput.addEventListener('change', () => {
     if (suppressSheetFormulaChange) { suppressSheetFormulaChange = false; return; }
     // 関数入力中は blur で確定しない。実機ではセルタップ時に

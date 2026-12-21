@@ -1636,7 +1636,11 @@ body.sheet-formula-picking .sheet-table td { cursor: crosshair; }
 .sheet-formula-ok { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .sheet-formula-cancel { color: var(--danger); }
 .sheet-formula-ok.hidden, .sheet-formula-cancel.hidden { display: none; }
-#sheetFormulaInput { white-space: nowrap; overflow-x: auto; overflow-y: hidden; }
+/* 高さは1行のまま。セル内改行は行として扱い、カーソル行へスクロール（右端に行数の印） */
+#sheetFormulaInput { white-space: pre; overflow-x: auto; overflow-y: hidden; }
+#sheetFormulaInput.multiline { overflow-y: auto; scrollbar-width: thin;
+  box-shadow: inset -3px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+.sheet-table td.sheet-live { outline: 2px dashed var(--accent); outline-offset: -3px; white-space: pre-wrap; }
 body.sheet-formula-picking #sheetNewlineBtn,
 body.sheet-formula-picking .sheet-text-btn { display: none; }
 

@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json?v=20261220c" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261221c" />
+  <link rel="stylesheet" href="./style.css?v=20261222b" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -120,10 +120,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-21c）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-22b）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-21c</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-22b</span>
     </nav>
 
     <!-- タブバー -->
@@ -185,6 +185,7 @@
         <button type="button" class="sheet-btn" data-sheet-action="colWide" title="選択列を広く">幅＋</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowShort" title="選択行を低く">高−</button>
         <button type="button" class="sheet-btn" data-sheet-action="rowTall" title="選択行を高く">高＋</button>
+        <button type="button" class="sheet-btn sheet-ux-btn" id="sheetUxBtn" data-sheet-action="uxMode">操作:自動</button>
         <button type="button" class="sheet-btn" id="sheetRangeBtn" data-sheet-action="rangeMode" title="ドラッグでセル範囲を選択">範囲選択</button>
         <button type="button" class="sheet-btn" id="sheetSegFilterBtn" data-sheet-action="segFilter" title="選択範囲を見出しにして▼／▶を付ける（同じ範囲でもう一度押すと解除）">フィルター</button>
         <button type="button" class="sheet-btn" id="sheetFilterBtn" data-sheet-action="filter" title="列ごとの部分一致絞り込み行">部分一致</button>
@@ -572,7 +573,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-21c</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-22b</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -582,7 +583,7 @@
     </div>
   </div>
 
-  <script src="./book-kit.js?v=20261221c"></script>
-  <script src="./app.js?v=20261221c"></script>
+  <script src="./book-kit.js?v=20261222b"></script>
+  <script src="./app.js?v=20261222b"></script>
 </body>
 </html>
