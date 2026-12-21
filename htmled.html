@@ -349,6 +349,7 @@ body.compact.fullpreview #fullExitBtn span{display:none}
     <button type="button" data-tab="insert">挿入</button>
     <button type="button" data-tab="table">表</button>
     <button type="button" data-tab="svg">図形</button>
+    <button type="button" data-tab="form" title="フォーム（UserForm）の部品">フォーム</button>
     <span class="spacer"></span>
     <button type="button" id="fullPreviewBtn" class="fullBtn" title="全画面プレビュー（Escで終了）">⛶<span class="lg"> 全画面</span></button>
     <button type="button" id="ribbonToggle" class="collapseHint" title="リボンを折りたたむ／広げる">▴</button>
@@ -396,7 +397,23 @@ body.compact.fullpreview #fullExitBtn span{display:none}
       <button class="rbtn" type="button" id="insTable"><span class="ic">▦</span>表</button>
       <button class="rbtn" type="button" id="insImage"><span class="ic">🖼</span>画像</button>
       <button class="rbtn" type="button" id="insLink"><span class="ic">🔗</span>リンク</button>
+      <button class="rbtn" type="button" data-formpart="button" title="押すとマクロを実行するボタン"><span class="ic">▶</span>ボタン</button>
       <button class="rbtn" type="button" id="insPageBreak"><span class="ic">⤵</span>改ページ</button>
+    </div>
+  </div>
+  <div class="ribbonPanel" id="panel-form">
+    <div class="rgroup">
+      <button class="rbtn" type="button" data-formpart="text"><span class="ic">▭</span>文字入力</button>
+      <button class="rbtn" type="button" data-formpart="number"><span class="ic">#</span>数値</button>
+      <button class="rbtn" type="button" data-formpart="date"><span class="ic">📅</span>日付</button>
+      <button class="rbtn" type="button" data-formpart="select"><span class="ic">▾</span>選択</button>
+      <button class="rbtn" type="button" data-formpart="check"><span class="ic">☑</span>チェック</button>
+      <button class="rbtn" type="button" data-formpart="textarea"><span class="ic">¶</span>複数行</button>
+    </div>
+    <div class="rgroup">
+      <button class="rbtn" type="button" data-formpart="button"><span class="ic">▶</span>ボタン<br>(マクロ)</button>
+      <button class="rbtn" type="button" data-formpart="close"><span class="ic">✕</span>閉じる<br>ボタン</button>
+      <button class="rbtn" type="button" data-formpart="output"><span class="ic">💬</span>表示欄</button>
     </div>
   </div>
   <div class="ribbonPanel" id="panel-table">
@@ -529,6 +546,17 @@ body.compact.fullpreview #fullExitBtn span{display:none}
       <div class="field">
         <label>回転（度）</label>
         <div class="row"><input type="number" id="rotation" step="1"><button id="rotResetBtn" type="button" style="flex:none">0°に戻す</button></div>
+      </div>
+      <div class="field" id="formField" style="display:none">
+        <label>フォーム（マクロ・セル連動）</label>
+        <div class="row" id="formNameRow"><span class="lab" style="width:4.5em">名前</span><input type="text" id="formName" placeholder="form.values の名前" style="flex:1"></div>
+        <div class="row" id="formMacroRow" style="margin-top:6px"><span class="lab" style="width:4.5em">マクロ</span><input type="text" id="formMacro" placeholder="クリックで実行する関数名（図形にも可）" style="flex:1"></div>
+        <div class="row" id="formCellRow" style="margin-top:6px"><span class="lab" style="width:4.5em">セル連動</span><input type="text" id="formCell" placeholder="例: B2 ／ 売上!B2" style="flex:1"></div>
+        <div class="row" id="formCellModeRow" style="margin-top:6px"><span class="lab" style="width:4.5em">連動方向</span>
+          <select id="formCellMode" style="flex:1"><option value="">自動（入力欄は双方向、他は表示のみ）</option><option value="read">表示のみ（セル→フォーム）</option><option value="both">双方向（入力をセルへ書き戻す）</option></select></div>
+        <div class="row" id="formOptionsRow" style="margin-top:6px"><span class="lab" style="width:4.5em">選択肢</span><input type="text" id="formOptions" placeholder="カンマ区切り（例: A,B,C）" style="flex:1"></div>
+        <div class="row" id="formValueRow" style="margin-top:6px"><span class="lab" style="width:4.5em">初期値</span><input type="text" id="formValue" style="flex:1"></div>
+        <p class="hint" style="margin-top:6px">マクロ：クリックで関数が動き、名前付きの入力欄の値が form.values に入ります。セル連動：フォームを開くとセルの値が入り、双方向なら入力した値がセルに書き戻されます。</p>
       </div>
       <div class="field" id="hrefField" style="display:none">
         <label for="hrefEdit">リンク先（href）</label>
@@ -1178,6 +1206,7 @@ function updateInspector(el){
   $("colorPick").value=rgbToHex(cs.color);
   $("bgPick").value=/rgba\([^)]*,\s*0\)/.test(cs.backgroundColor)?"#ffffff":rgbToHex(cs.backgroundColor);
   $("rotation").value=Math.round(parseRotate(el.style.transform));
+  updateFormInspector(el);
   const anchor=el.tagName==="A"?el:(el.closest&&el.closest("a"));
   $("hrefField").style.display=anchor?"block":"none";
   if(anchor) $("hrefEdit").value=anchor.getAttribute("href")||"";
@@ -1923,7 +1952,10 @@ async function insertHTML(html,opts){
   node.setAttribute("data-ze-new","1");
   const selSrc=opts.toBody?null:srcEl(S.selectedId);
   const containers=["BODY","MAIN","SECTION","ARTICLE","DIV","HEADER","FOOTER","LI","TD","TH"];
-  if(selSrc&&containers.includes(selSrc.tagName)) selSrc.appendChild(node);
+  const btnRow=opts.form&&selSrc&&containers.includes(selSrc.tagName)?selSrc.querySelector(":scope > .buttons"):null;
+  if(btnRow&&!opts.intoButtons) btnRow.before(node);
+  else if(opts.intoButtons&&btnRow) btnRow.appendChild(node);
+  else if(selSrc&&containers.includes(selSrc.tagName)) selSrc.appendChild(node);
   else if(selSrc&&selSrc.parentNode) selSrc.after(node);
   else S.sourceDoc.body.appendChild(node);
   return rebuildAndSelectMarker(!!opts.editText);
@@ -3305,6 +3337,136 @@ function initFullPreview(){
   document.addEventListener("webkitfullscreenchange",onFs);
 }
 
+/* ---------- フォーム部品（CliPage のマクロ用 UserForm） ---------- */
+const FORM_CTRL="input,select,textarea,output,button";
+function formControlOf(el){
+  if(!el) return null;
+  if(el.matches&&el.matches(FORM_CTRL)) return el;
+  const list=el.querySelectorAll?el.querySelectorAll(FORM_CTRL):[];
+  return list.length===1?list[0]:null;
+}
+function uniqueFormName(base){
+  const used=new Set(Array.from(S.sourceDoc.querySelectorAll("[name]")).map(e=>e.getAttribute("name")));
+  let i=1; while(used.has(base+i)) i++;
+  return base+i;
+}
+function formPartHTML(kind){
+  const ip='style="width:auto;margin-right:6px"';
+  switch(kind){
+    case "text": { const n=uniqueFormName("項目"); return `<div class="field"><label>${n}</label><input name="${n}" placeholder=""></div>`; }
+    case "number": { const n=uniqueFormName("数値"); return `<div class="field"><label>${n}</label><input name="${n}" type="number" value="0"></div>`; }
+    case "date": { const n=uniqueFormName("日付"); return `<div class="field"><label>${n}</label><input name="${n}" type="date"></div>`; }
+    case "select": { const n=uniqueFormName("選択"); return `<div class="field"><label>${n}</label><select name="${n}"><option>A</option><option>B</option><option>C</option></select></div>`; }
+    case "check": { const n=uniqueFormName("チェック"); return `<label class="check"><input type="checkbox" name="${n}" ${ip}>${n}</label>`; }
+    case "textarea": { const n=uniqueFormName("メモ"); return `<div class="field"><label>${n}</label><textarea name="${n}" rows="3"></textarea></div>`; }
+    case "button": return `<button type="button" data-macro="">ボタン</button>`;
+    case "close": return `<button type="button" data-close>閉じる</button>`;
+    case "output": { const n=uniqueFormName("表示"); return `<output name="${n}"></output>`; }
+  }
+  return null;
+}
+async function insertFormPart(kind){
+  const html=formPartHTML(kind); if(!html) return;
+  const isBtn=kind==="button"||kind==="close";
+  const f=S.sourceDoc.querySelector(".form");
+  if(S.editingEl) endTextEdit({rebuild:false});
+  if(f){
+    // フォーム本体があれば、選択中の要素に関係なくその中へ入れる（図形などの中に入らないように）
+    const sel=S.selectedId?srcEl(S.selectedId):null;
+    const tpl=S.sourceDoc.createElement("template"); tpl.innerHTML=html.trim();
+    const node=tpl.content.firstElementChild; if(!node) return;
+    pushUndo();
+    node.setAttribute("data-ze-new","1");
+    let row=f.querySelector(":scope > .buttons");
+    if(isBtn){
+      if(!row){ row=S.sourceDoc.createElement("div"); row.className="buttons"; f.appendChild(row); }
+      const selBtn=sel&&row.contains(sel)?(sel.closest("button")||sel):null;
+      if(selBtn&&selBtn.parentNode===row) selBtn.after(node); else row.appendChild(node);
+    }else{
+      // 選択中の項目（フォーム直下の要素）の後ろ、なければボタン行の前
+      let item=sel&&f.contains(sel)&&sel!==f?sel:null;
+      while(item&&item.parentNode!==f) item=item.parentNode;
+      if(item&&item!==row) item.after(node);
+      else if(row) row.before(node);
+      else f.appendChild(node);
+    }
+    await rebuildAndSelectMarker(false);
+  }else{
+    // フォーム本体がない：ボタンは画面に浮かせて置く、入力欄は本文の最後へ
+    if(isBtn){
+      const p=floatingPos(120,40);
+      await insertHTML(html.replace(/^<button /,`<button style="position:absolute;left:${p.left}px;top:${p.top}px" `),{toBody:true});
+    }else await insertHTML(html,{toBody:true});
+  }
+  setStatus(isBtn?"ボタンを追加しました。右の「マクロ」に、押したら動かす関数名を入れてください":"部品を追加しました。右の「名前」が form.values の名前、「セル連動」でセルとつなげます");
+}
+function isFormDocument(){
+  return /(^|\/)forms\//.test(S.entry||"")||!!(S.sourceDoc&&S.sourceDoc.querySelector(".form,[data-macro],[data-cell],[data-close]"));
+}
+// 設定の対象：入力欄などの部品があればそれ、なければ選んだ要素そのもの（図形・テキストボックスなど）
+function formTargetOf(el){
+  if(!el||el.tagName==="BODY"||el.tagName==="HTML") return null;
+  return formControlOf(el)||el;
+}
+function updateFormInspector(el){
+  const t=isFormDocument()?formTargetOf(el):null;
+  $("formField").style.display=t?"block":"none";
+  if(!t) return;
+  const tag=t.tagName, type=(t.getAttribute("type")||"").toLowerCase();
+  const isCtrl=t.matches(FORM_CTRL), isButton=tag==="BUTTON", isClose=t.hasAttribute("data-close");
+  $("formNameRow").style.display=isCtrl&&!isButton?"flex":"none";
+  $("formMacroRow").style.display=isClose?"none":"flex";
+  $("formCellRow").style.display=isButton?"none":"flex";
+  $("formCellModeRow").style.display=isButton?"none":"flex";
+  $("formOptionsRow").style.display=tag==="SELECT"?"flex":"none";
+  $("formValueRow").style.display=isCtrl&&!isButton&&tag!=="OUTPUT"&&type!=="checkbox"?"flex":"none";
+  $("formName").value=t.getAttribute("name")||"";
+  $("formMacro").value=t.getAttribute("data-macro")||"";
+  $("formCell").value=t.getAttribute("data-cell")||"";
+  $("formCellMode").value=t.getAttribute("data-cell-mode")||"";
+  $("formOptions").value=tag==="SELECT"?Array.from(t.options).map(o=>o.textContent).join(","):"";
+  $("formValue").value=tag==="TEXTAREA"?t.textContent:(t.getAttribute("value")||"");
+}
+function applyFormEdit(fn,msg){
+  const el=selectedPreviewEl(); const c=formTargetOf(el); if(!c) return;
+  const s=srcEl(c.getAttribute("data-ze-id")); if(!s) return;
+  pushUndo();
+  fn(c); fn(s);
+  syncEntryFile();
+  updateHandles&&updateHandles();
+  setStatus(msg);
+}
+function initFormParts(){
+  document.querySelectorAll("[data-formpart]").forEach(b=>b.addEventListener("click",()=>insertFormPart(b.dataset.formpart)));
+  $("formName").addEventListener("change",e=>{
+    const v=e.target.value.trim();
+    applyFormEdit(c=>{ if(v) c.setAttribute("name",v); else c.removeAttribute("name"); },"名前を変更しました");
+  });
+  $("formMacro").addEventListener("change",e=>{
+    const v=e.target.value.trim();
+    applyFormEdit(c=>{ if(v) c.setAttribute("data-macro",v); else c.removeAttribute("data-macro"); },v?`押すとマクロ「${v}」が動きます`:"マクロを外しました");
+  });
+  $("formCell").addEventListener("change",e=>{
+    const v=e.target.value.trim().replace(/\$/g,"");
+    applyFormEdit(c=>{ if(v) c.setAttribute("data-cell",v); else c.removeAttribute("data-cell"); },v?`セル ${v} と連動します`:"セル連動を外しました");
+  });
+  $("formCellMode").addEventListener("change",e=>{
+    const v=e.target.value;
+    applyFormEdit(c=>{ if(v) c.setAttribute("data-cell-mode",v); else c.removeAttribute("data-cell-mode"); },"連動方向を変更しました");
+  });
+  $("formOptions").addEventListener("change",e=>{
+    const opts=e.target.value.split(/[,、]/).map(x=>x.trim()).filter(Boolean);
+    applyFormEdit(c=>{
+      while(c.firstChild) c.removeChild(c.firstChild);
+      opts.forEach(o=>{ const op=c.ownerDocument.createElement("option"); op.textContent=o; c.appendChild(op); });
+    },"選択肢を変更しました");
+  });
+  $("formValue").addEventListener("change",e=>{
+    const v=e.target.value;
+    applyFormEdit(c=>{ if(c.tagName==="TEXTAREA") c.textContent=v; else c.setAttribute("value",v); },"初期値を変更しました");
+  });
+}
+
 /* ---------- UI配線 ---------- */
 function downloadBlob(blob,name){
   const a=document.createElement("a");
@@ -3366,6 +3528,7 @@ function initUI(){
   $("filesBtn").addEventListener("click",()=>{ closeMoreSheet(); $("files").classList.toggle("open"); updateScrim(); });
   initLayout();
   initFullPreview();
+  initFormParts();
   $("entrySel").addEventListener("change",e=>{
     S.entry=e.target.value; S.selectedId=null; S.undo=[]; S.redo=[];
     updateUndoBtns(); renderFileList(); buildPreview();

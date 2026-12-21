@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-20c';
+  const APP_VERSION = '2026-12-21c';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -2079,6 +2079,7 @@
   }
 
   function performUndo(keepButtonFocus = false) {
+    if (macroRec.on && isTableMode()) recordSheetUndo();
     const tab = getActiveTab();
     if (!tab || tab.undoStack.length === 0) return;
 
@@ -2106,6 +2107,7 @@
   }
 
   function performRedo(keepButtonFocus = false) {
+    if (macroRec.on && isTableMode()) recordSheetUndo();
     const tab = getActiveTab();
     if (!tab || tab.redoStack.length === 0) return;
 
@@ -2254,6 +2256,7 @@
     document.body.classList.toggle('table-mode', table);
     syncHtmlView(tab, html);
     if (table) {
+      lastSheetTabId = tab.id;
       loadSheetFromText(tab);
       renderSheet();
       // 前回のスクロール位置が残っていて選択セルが仮想描画の外なら寄せる
@@ -2264,6 +2267,7 @@
     } else {
       sheet = null;
     }
+    renderSheetMacroBar();
     updateStatusBar();
   }
   function setTableView(on) {
@@ -2495,6 +2499,1155 @@
     setHtmlView(!(tab && tab.viewMode === 'html'));
   });
 
+  // ==========================================
+  // 5b. マクロ・フォーム（Excel VBA 風）
+  // 表計算タブと同じフォルダの macros/*.js|py をモジュール、forms/*.html をフォームとして
+  // 「ブック」にまとめる。実行は macro-runtime.js（Web Worker）。共通部品は book-kit.js。
+  // ==========================================
+  const macroModal = document.getElementById('macroModal');
+  const macroSide = document.getElementById('macroSide');
+  const macroCode = document.getElementById('macroCode');
+  const macroGutter = document.getElementById('macroGutter');
+  const macroFnSel = document.getElementById('macroFnSel');
+  const macroOut = document.getElementById('macroOut');
+  const macroImm = document.getElementById('macroImm');
+  const macroRunState = document.getElementById('macroRunState');
+  const sheetMacroBar = document.getElementById('sheetMacroBar');
+  const MACRO_TIMEOUT_MS = 15000;
+  let lastSheetTabId = null;   // マクロの対象にする表（最後に表示した表計算タブ）
+  let macroModuleId = null;    // 編集中のモジュール（タブID）
+  let macroRunning = false;
+  const macroTrustedRoots = new Set();
+  let macroEngineSrc = null;
+
+  function tabPath(t) { return String((t && t.fileName) || '').replace(/\\/g, '/'); }
+  function isMacroTab(t) { return /(^|\/)macros\/[^/]+\.(js|py)$/i.test(tabPath(t)); }
+  function isFormTab(t) { return /(^|\/)forms\/[^/]+\.html?$/i.test(tabPath(t)); }
+  function isSheetTab(t) {
+    return !!t && !isMacroTab(t) && !isFormTab(t) && (!!sheetDelimiterForTab(t) || t.viewMode === 'table');
+  }
+  // ブックのフォルダ：sheets/ macros/ forms/ の1つ上
+  function bookRootOf(t) {
+    const p = tabPath(t);
+    if (!p.includes('/')) return '';
+    const dir = p.slice(0, p.lastIndexOf('/') + 1);
+    return dir.replace(/(^|\/)(sheets|macros|forms)\/$/, '$1');
+  }
+  function sheetNameOf(t) {
+    const p = tabPath(t);
+    return p ? p.split('/').pop().replace(/\.[^.]+$/, '') : (t.title || 'Sheet');
+  }
+  function bookRel(t, root) {
+    const p = tabPath(t);
+    return root && p.startsWith(root) ? p.slice(root.length) : p;
+  }
+  function macroBookContext() {
+    let base = getActiveTab();
+    if (!isSheetTab(base)) base = tabs.find((t) => t.id === lastSheetTabId && isSheetTab(t)) || null;
+    if (!base) {
+      // 開いているモジュール・フォームと同じフォルダの表を探す
+      const cur = getActiveTab();
+      const root0 = cur ? bookRootOf(cur) : '';
+      base = tabs.find((t) => isSheetTab(t) && bookRootOf(t) === root0) || tabs.find(isSheetTab) || null;
+    }
+    const root = base ? bookRootOf(base) : (getActiveTab() ? bookRootOf(getActiveTab()) : '');
+    const sheets = tabs.filter((t) => isSheetTab(t) && (bookRootOf(t) === root || (base && t.id === base.id)));
+    const modules = tabs.filter((t) => isMacroTab(t) && bookRootOf(t) === root);
+    const forms = tabs.filter((t) => isFormTab(t) && bookRootOf(t) === root);
+    const title = root ? root.replace(/\/$/, '').split('/').pop() : (base ? sheetNameOf(base) : 'ブック');
+    return { base, root, sheets, modules, forms, title };
+  }
+  // 本体の関数エンジンのソース（マクロと書き出した単体版で同じ計算をするため、そのまま渡す）
+  function sheetEngineSource() {
+    if (macroEngineSrc) return macroEngineSrc;
+    const fns = [isSheetFormulaText, sheetCellRaw, sheetDisplayValue, formatSheetNumber, sheetRefToRC,
+      sheetNumericValue, sheetValue, matchSheetCriteria, wildcardMatch, resolveTabBySheetName,
+      sheetRowsForTab, valueInOtherTab, evalSheetFormula, parseDelimited, guessDelimiter,
+      sheetDelimiterForTab, serializeDelimited, colName, shiftFormulaRefs];
+    macroEngineSrc = 'var sheet = null, tabs = [], activeTabId = null; var editor = { value: "" };\n' +
+      fns.map((f) => f.toString()).join('\n') +
+      '\nsheetRowsForTab = function (tab) { return (sheet && sheet.tabId === tab.id) ? sheet.rows : tab.rows; };\n';
+    return macroEngineSrc;
+  }
+  function macroSheetSnapshot(ctx) {
+    return ctx.sheets.map((t) => {
+      const live = sheet && sheet.tabId === t.id;
+      const rows = (live ? sheet.rows : sheetRowsForTab(t)).map((r) => r.slice());
+      const delim = sheetDelimiterForTab(t) || (live ? sheet.delim : guessDelimiter(tabContent(t)));
+      return { id: t.id, name: sheetNameOf(t), fileName: t.fileName, delim, rows };
+    });
+  }
+  function macroSelection(ctx) {
+    if (!sheet || !ctx.sheets.some((t) => t.id === sheet.tabId)) return null;
+    const b = sheetSelectionBounds();
+    return { sheetId: sheet.tabId, r1: b.r1, c1: b.c1, r2: b.r2, c2: b.c2, r: sheet.selR, c: sheet.selC };
+  }
+  // タブの中身を差し替え（アクティブならエディタ／表も更新）
+  function setTabText(tab, text) {
+    if (tab.id === activeTabId) {
+      editor.value = text;
+      tab.content = text;
+      if (isTableMode()) syncSheetView();
+      else { renderHighlight(); updateFastScrollbar(); }
+    } else {
+      tab.content = text;
+    }
+  }
+  function pushUndoForTab(tab) {
+    if (tab.id === activeTabId) { pushUndoSnapshot(true); return; }
+    tab.undoStack.push({ value: tab.content || '', start: 0, end: 0 });
+    if (tab.undoStack.length > MAX_HISTORY) tab.undoStack.shift();
+    tab.redoStack = [];
+  }
+  // マクロの結果をタブへ反映。1回の実行で、各タブの「元に戻す」は1回分だけ積む
+  function applyMacroState(ctx, run, state, final) {
+    if (!state) return;
+    for (const s of state.sheets || []) {
+      let tab = tabs.find((t) => t.id === s.id) || run.added.get(s.id);
+      if (!tab && s.added) {
+        const dir = ctx.sheets.some((t) => /(^|\/)sheets\/[^/]+$/.test(tabPath(t))) ? 'sheets/' : '';
+        tab = createTabObject(s.name + '.csv', '');
+        tab.isCustomTitle = true;
+        tab.fileName = ctx.root + dir + s.name + '.csv';
+        tab.viewMode = 'table';
+        tab.savedHash = '';
+        tabs.push(tab);
+        run.added.set(s.id, tab);
+        run.base.set(tab.id, '');
+      }
+      if (!tab) continue;
+      if (!run.base.has(tab.id)) { run.base.set(tab.id, tabContent(tab)); pushUndoForTab(tab); }
+      const delim = sheetDelimiterForTab(tab) || (sheet && sheet.tabId === tab.id ? sheet.delim : guessDelimiter(tabContent(tab))) || ',';
+      const trailing = /\n$/.test(run.base.get(tab.id));
+      setTabText(tab, serializeDelimited(s.rows, delim, trailing));
+    }
+    if (state.form) run.formFx = state.form;
+    if (state.showForms && state.showForms.length) run.showForms.push(...state.showForms);
+    if (final) {
+      const idOf = (id) => (run.added.get(id) || tabs.find((t) => t.id === id) || {}).id;
+      const act = state.activate ? idOf(state.activate) : null;
+      if (act && act !== activeTabId) switchTab(act);
+      if (state.select && isTableMode() && sheet && idOf(state.select.sheetId) === sheet.tabId) {
+        const q = state.select;
+        clearSheetRange();
+        selectSheetCell(q.r != null ? q.r : q.r1, q.c != null ? q.c : q.c1);
+        if (q.r1 !== q.r2 || q.c1 !== q.c2) { setSheetRange(q.r1, q.c1, q.r2, q.c2); sheetRangeEnd = { r: q.r2, c: q.c2 }; }
+      }
+    }
+    renderTabs();
+    updateHistoryButtons();
+    updateStatusBar();
+    scheduleSave();
+  }
+  async function ensureMacroTrust(ctx) {
+    const untrusted = ctx.modules.filter((t) => t.macroUntrusted);
+    if (!untrusted.length || macroTrustedRoots.has(ctx.root)) return true;
+    const ok = await BookKit.dialog({
+      kind: 'confirmBox', title: 'マクロの有効化',
+      text: `このブック（${ctx.title}）には、ファイルから読み込んだマクロが含まれています。\n` +
+        '内容を確認し、信頼できる場合だけ実行してください。マクロを有効にしますか？'
+    });
+    if (!ok) return false;
+    macroTrustedRoots.add(ctx.root);
+    untrusted.forEach((t) => { delete t.macroUntrusted; });
+    scheduleSave();
+    return true;
+  }
+  function macroLog(level, text) {
+    const line = document.createElement('div');
+    line.className = 'macro-line ' + level;
+    line.textContent = text;
+    macroOut.appendChild(line);
+    while (macroOut.childNodes.length > 500) macroOut.firstChild.remove();
+    macroOut.scrollTop = macroOut.scrollHeight;
+    return line;
+  }
+  function flushSheetEdits() {
+    if (sheetFormulaEdit) commitFormulaEdit(false);
+    const inp = sheetTable.querySelector('.sheet-cell-input');
+    if (inp) inp.blur();
+    flushHtmlFrame();
+  }
+  // マクロを実行。{ module: 'macros/x.js', fn } / { code, lang } / form: { name, values }
+  async function runMacro(opts) {
+    if (macroRunning) { showToast('マクロを実行中です'); return { ok: false }; }
+    flushSheetEdits();
+    const ctx = macroBookContext();
+    if (!ctx.sheets.length) {
+      showToast('対象の表がありません（CSV/TSVのタブを表計算表示で開いてください）');
+      return { ok: false };
+    }
+    if (!(await ensureMacroTrust(ctx))) return { ok: false };
+    const modules = ctx.modules.map((t) => ({ name: bookRel(t, ctx.root), lang: BookKit.langOf(tabPath(t)), code: tabContent(t) }));
+    const run = { base: new Map(), added: new Map(), formFx: null, showForms: [] };
+    macroRunning = true;
+    document.body.classList.add('macro-running');
+    macroRunState.textContent = '実行中…';
+    const label = opts.fn || (opts.code ? opts.code.split('\n')[0].slice(0, 60) : '');
+    if (opts.code) macroLog('cmd', '› ' + label);
+    else macroLog('info', `▶ ${label}（${opts.module || ''}）`);
+    const t0 = performance.now();
+    let res;
+    try {
+      res = await BookKit.runMacro({
+        workerURL: 'macro-runtime.js?v=20261221c',
+        engineSrc: sheetEngineSource(),
+        book: { sheets: macroSheetSnapshot(ctx), activeId: ctx.base ? ctx.base.id : null, selection: macroSelection(ctx) },
+        modules,
+        entry: { module: opts.module || null, fn: opts.fn || null, code: opts.code || null, lang: opts.lang || null },
+        form: opts.form || null,
+        timeoutMs: MACRO_TIMEOUT_MS,
+        onLog: (level, text) => macroLog(level === 'result' ? 'result' : level, text),
+        onStatus: (text) => { macroLog('info', text); showToast(text); },
+        onState: (state, final) => applyMacroState(ctx, run, state, final)
+      });
+    } catch (e) {
+      res = { ok: false, error: e.message || String(e) };
+    } finally {
+      macroRunning = false;
+      document.body.classList.remove('macro-running');
+      macroRunState.textContent = '';
+    }
+    const ms = Math.round(performance.now() - t0);
+    if (res.ok) {
+      if (!opts.code) macroLog('ok', `✓ 終了（${ms}ms）` + (run.base.size ? `／変更したシート: ${run.base.size}` : ''));
+    } else {
+      const where = res.loc && res.loc.line ? `（${res.loc.module} ${res.loc.line}行目）` : '';
+      const line = macroLog('error', '✕ ' + res.error + where);
+      if (res.loc && res.loc.line) {
+        line.classList.add('jump');
+        line.title = 'タップでその行へ';
+        line.addEventListener('click', () => jumpToMacroLine(ctx.root + res.loc.module, res.loc.line));
+        if (!macroModal.classList.contains('hidden')) jumpToMacroLine(ctx.root + res.loc.module, res.loc.line);
+      }
+      if (macroModal.classList.contains('hidden')) showToast('マクロのエラー: ' + res.error + where);
+    }
+    // マクロが開いたフォーム（showForm）
+    for (const f of run.showForms) openBookForm(f.name, f.values);
+    return Object.assign({}, res, { form: run.formFx });
+  }
+
+  // ---------- マクロ画面 ----------
+  function macroModuleTab() { return tabs.find((t) => t.id === macroModuleId) || null; }
+  function openMacroModal(selectModuleId) {
+    flushSheetEdits();
+    const ctx = macroBookContext();
+    if (selectModuleId) macroModuleId = selectModuleId;
+    if (!ctx.modules.some((t) => t.id === macroModuleId)) macroModuleId = ctx.modules[0] ? ctx.modules[0].id : null;
+    macroModal.classList.remove('hidden');
+    document.body.classList.add('macro-open');
+    renderMacroModal();
+    if (!ctx.modules.length) {
+      macroCode.value = '';
+      if (!macroOut.childNodes.length) {
+        macroLog('info', 'モジュールがありません。「＋モジュール」で作成してください（.js または .py）。');
+      }
+    }
+    setTimeout(() => (macroModuleId ? macroCode : document.getElementById('macroAddModule')).focus({ preventScroll: true }), 0);
+  }
+  function closeMacroModal() {
+    macroModal.classList.add('hidden');
+    document.body.classList.remove('macro-open');
+    renderSheetMacroBar();
+    if (isTableMode()) focusSheetGrid();
+  }
+  function renderMacroModal() {
+    const ctx = macroBookContext();
+    if (!ctx.modules.some((t) => t.id === macroModuleId)) macroModuleId = ctx.modules[0] ? ctx.modules[0].id : null;
+    document.getElementById('macroBookName').textContent =
+      `${ctx.title}（シート: ${ctx.sheets.map(sheetNameOf).join('・') || 'なし'}）`;
+    macroSide.innerHTML = '';
+    const head = (txt) => { const h = document.createElement('div'); h.className = 'macro-side-head'; h.textContent = txt; macroSide.appendChild(h); };
+    head('モジュール');
+    if (!ctx.modules.length) {
+      const e = document.createElement('div'); e.className = 'macro-side-empty'; e.textContent = 'なし'; macroSide.appendChild(e);
+    }
+    ctx.modules.forEach((t) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'macro-item' + (t.id === macroModuleId ? ' on' : '');
+      const lang = BookKit.langOf(tabPath(t));
+      b.innerHTML = `<span class="macro-lang ${lang}">${lang === 'py' ? 'PY' : 'JS'}</span>`;
+      b.appendChild(document.createTextNode(bookRel(t, ctx.root).replace(/^macros\//, '')));
+      b.addEventListener('click', () => { macroModuleId = t.id; renderMacroModal(); });
+      macroSide.appendChild(b);
+    });
+    head('フォーム');
+    if (!ctx.forms.length) {
+      const e = document.createElement('div'); e.className = 'macro-side-empty'; e.textContent = 'なし'; macroSide.appendChild(e);
+    }
+    ctx.forms.forEach((t) => {
+      const row = document.createElement('div');
+      row.className = 'macro-form-row';
+      const name = bookRel(t, ctx.root).replace(/^forms\//, '').replace(/\.html?$/i, '');
+      const lab = document.createElement('span'); lab.textContent = name;
+      const show = document.createElement('button');
+      show.type = 'button'; show.className = 'macro-mini'; show.textContent = '▶'; show.title = 'フォームを表示';
+      show.addEventListener('click', () => openBookForm(name));
+      const edit = document.createElement('button');
+      edit.type = 'button'; edit.className = 'macro-mini'; edit.textContent = '編集'; edit.title = 'ビジュアル編集で開く';
+      edit.addEventListener('click', () => {
+        closeMacroModal();
+        switchTab(t.id);
+        if (t.viewMode !== 'html') setHtmlView(true);
+      });
+      row.append(lab, show, edit);
+      macroSide.appendChild(row);
+    });
+    const tab = macroModuleTab();
+    const code = tab ? tabContent(tab) : '';
+    if (document.activeElement !== macroCode || macroCode.dataset.tab !== (tab ? tab.id : '')) {
+      macroCode.value = code;
+      macroCode.dataset.tab = tab ? tab.id : '';
+    }
+    macroCode.disabled = !tab;
+    ['macroRun', 'macroAddButton', 'macroOpenTab', 'macroDelete'].forEach((id) => {
+      document.getElementById(id).disabled = !tab;
+    });
+    refreshMacroFns();
+    updateMacroGutter();
+  }
+  // fromCaret: コード欄のカーソル位置にある関数を選ぶ（一覧から選んだときは上書きしない）
+  function refreshMacroFns(fromCaret) {
+    const tab = macroModuleTab();
+    const prev = macroFnSel.value;
+    macroFnSel.innerHTML = '';
+    const fns = tab ? BookKit.functionsIn(tabContent(tab), BookKit.langOf(tabPath(tab))) : [];
+    if (!fns.length) {
+      const o = document.createElement('option');
+      o.value = ''; o.textContent = tab ? '（マクロなし：引数なしの関数を書いてください）' : '—';
+      macroFnSel.appendChild(o);
+    }
+    fns.forEach((f) => { const o = document.createElement('option'); o.value = f; o.textContent = f; macroFnSel.appendChild(o); });
+    if (fns.includes(prev)) macroFnSel.value = prev;
+    // カーソルがある関数を選ぶ
+    const at = macroCode.selectionStart || 0;
+    const before = macroCode.value.slice(0, at);
+    const re = tab && BookKit.langOf(tabPath(tab)) === 'py' ? /^(?:async\s+)?def\s+([^\s(]+)\s*\(\s*\)/gmu : /^(?:async\s+)?function\s*\*?\s*([^\s(]+)\s*\(\s*\)/gmu;
+    let m, last = null;
+    while ((m = re.exec(before)) !== null) last = m[1];
+    if (fromCaret === true && last && fns.includes(last)) macroFnSel.value = last;
+    const btn = document.getElementById('macroAddButton');
+    const base = macroBookContext().base;
+    const has = base && (base.macroButtons || []).some((b) => b.fn === macroFnSel.value && b.module === bookRel(tab || {}, bookRootOf(base)));
+    btn.textContent = has ? 'ボタンを外す' : 'ボタン化';
+  }
+  function updateMacroGutter() {
+    const n = Math.max(1, macroCode.value.split('\n').length);
+    let s = '';
+    for (let i = 1; i <= n; i++) s += i + '\n';
+    macroGutter.textContent = s;
+    macroGutter.scrollTop = macroCode.scrollTop;
+  }
+  function jumpToMacroLine(path, line) {
+    const tab = tabs.find((t) => tabPath(t) === path);
+    if (!tab) return;
+    if (macroModal.classList.contains('hidden')) openMacroModal(tab.id);
+    else if (macroModuleId !== tab.id) { macroModuleId = tab.id; renderMacroModal(); }
+    const lines = macroCode.value.split('\n');
+    const ln = Math.max(1, Math.min(line, lines.length));
+    let start = 0;
+    for (let i = 0; i < ln - 1; i++) start += lines[i].length + 1;
+    macroCode.focus({ preventScroll: true });
+    macroCode.setSelectionRange(start, start + lines[ln - 1].length);
+    const lh = parseFloat(getComputedStyle(macroCode).lineHeight) || 20;
+    macroCode.scrollTop = Math.max(0, (ln - 4) * lh);
+    updateMacroGutter();
+  }
+  macroCode.addEventListener('input', () => {
+    const tab = macroModuleTab();
+    if (!tab) return;
+    setTabText(tab, macroCode.value);
+    renderTabs();
+    scheduleSave();
+    updateMacroGutter();
+    clearTimeout(macroCode._fnTimer);
+    macroCode._fnTimer = setTimeout(() => refreshMacroFns(false), 300);
+  });
+  macroCode.addEventListener('scroll', () => { macroGutter.scrollTop = macroCode.scrollTop; });
+  macroCode.addEventListener('click', () => refreshMacroFns(true));
+  macroCode.addEventListener('keyup', (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) refreshMacroFns(true); });
+  macroCode.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const s = macroCode.selectionStart, en = macroCode.selectionEnd;
+      macroCode.setRangeText('  ', s, en, 'end');
+      macroCode.dispatchEvent(new Event('input'));
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // 改行時に前の行の字下げを引き継ぐ（: や { の後は一段深く）
+      const s = macroCode.selectionStart;
+      const lineStart = macroCode.value.lastIndexOf('\n', s - 1) + 1;
+      const cur = macroCode.value.slice(lineStart, s);
+      let ind = (cur.match(/^\s*/) || [''])[0];
+      if (/[{:(\[]\s*$/.test(cur)) ind += '  ';
+      e.preventDefault();
+      macroCode.setRangeText('\n' + ind, s, macroCode.selectionEnd, 'end');
+      macroCode.dispatchEvent(new Event('input'));
+    }
+  });
+  function runSelectedMacro() {
+    const tab = macroModuleTab();
+    if (!tab) return;
+    const fn = macroFnSel.value;
+    if (!fn) { macroLog('error', '実行できるマクロがありません。引数なしの関数（function 名前() { … }）を書いてください。'); return; }
+    runMacro({ module: bookRel(tab, bookRootOf(tab)), fn });
+  }
+  document.getElementById('macroRun').addEventListener('click', runSelectedMacro);
+  macroFnSel.addEventListener('change', () => {
+    const tab = macroModuleTab();
+    if (!tab) return;
+    refreshMacroFns();
+  });
+  document.getElementById('macroClose').addEventListener('click', closeMacroModal);
+  document.getElementById('macroClear').addEventListener('click', () => { macroOut.innerHTML = ''; });
+  document.getElementById('macroOpenTab').addEventListener('click', () => {
+    const tab = macroModuleTab();
+    if (!tab) return;
+    closeMacroModal();
+    switchTab(tab.id);
+  });
+  document.getElementById('macroDelete').addEventListener('click', async () => {
+    const tab = macroModuleTab();
+    if (!tab) return;
+    const ok = await BookKit.dialog({ kind: 'confirmBox', title: 'モジュールの削除', text: `「${tabPath(tab)}」を閉じますか？（保存していない内容は失われます）` });
+    if (!ok) return;
+    tab.content = tabContent(tab); tab.savedHash = contentHash(tab.content); // 未保存確認を出さずに閉じる
+    closeTab(tab.id);
+    macroModuleId = null;
+    renderMacroModal();
+  });
+  macroImm.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    const code = macroImm.value.trim();
+    if (!code) return;
+    const tab = macroModuleTab();
+    macroImm.value = '';
+    runMacro({ code, lang: tab ? BookKit.langOf(tabPath(tab)) : 'js', module: tab ? bookRel(tab, bookRootOf(tab)) : null });
+  });
+  function uniqueBookPath(root, dir, base, ext) {
+    let n = base, i = 2;
+    while (tabs.some((t) => tabPath(t).toLowerCase() === (root + dir + n + ext).toLowerCase())) n = base.replace(/\d+$/, '') + i++;
+    return root + dir + n + ext;
+  }
+  function addBookTab(path, text, opts) {
+    const tab = createTabObject(path.split('/').pop(), text);
+    tab.isCustomTitle = true;
+    tab.fileName = path;
+    tab.savedHash = '';
+    Object.assign(tab, opts || {});
+    const at = tabs.findIndex((t) => t.id === activeTabId);
+    tabs.splice(at + 1, 0, tab);
+    renderTabs();
+    scheduleSave();
+    return tab;
+  }
+  const MACRO_TEMPLATE_JS = `// マクロ（VBA の標準モジュールに相当）
+// 引数なしの function がマクロとして一覧に出て、「▶ 実行」で動きます。
+// 使える命令は「API」ボタンで表示。例：sheet.range('A1').value、sheet.cells(行, 列)、msgBox('…')
+
+function マクロ1() {
+  const used = sheet.usedRange;
+  msgBox(\`\${sheet.name}：\${used.rowCount}行 × \${used.columnCount}列（\${used.address}）\`);
+}
+`;
+  const MACRO_TEMPLATE_PY = `# Python マクロ（初回の実行時に Python を読み込みます。数秒〜数十秒かかります）
+# 引数なしの def がマクロとして一覧に出ます。表の操作は JS 版と同じ命令が使えます。
+
+def マクロ1():
+    used = sheet.usedRange
+    print(sheet.name, used.address)
+    for row in range(2, sheet.lastRow + 1):
+        print(row, sheet.cells(row, 1).value)
+`;
+  document.getElementById('macroAddModule').addEventListener('click', async () => {
+    const ctx = macroBookContext();
+    const def = uniqueBookPath(ctx.root, 'macros/', 'Module1', '.js').split('/').pop();
+    const name = await BookKit.dialog({ kind: 'inputBox', title: 'モジュールの追加',
+      text: 'モジュール名（末尾を .py にすると Python）', def });
+    if (name == null || !name.trim()) return;
+    let n = name.trim().replace(/[\\/:*?"<>|]+/g, '_');
+    if (!/\.(js|py)$/i.test(n)) n += '.js';
+    const ext = n.match(/\.(js|py)$/i)[0];
+    const path = uniqueBookPath(ctx.root, 'macros/', n.slice(0, -ext.length), ext);
+    const tab = addBookTab(path, /\.py$/i.test(ext) ? MACRO_TEMPLATE_PY : MACRO_TEMPLATE_JS);
+    macroModuleId = tab.id;
+    renderMacroModal();
+    macroCode.focus();
+  });
+  function formTemplate(name) {
+    return `<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${name}</title>
+<style>
+body{margin:0;padding:16px;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#f4f5f7;color:#222}
+.form{max-width:440px;margin:0 auto;background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 2px 12px rgba(0,0,0,.08)}
+h2{margin:0 0 8px;font-size:18px}
+label{display:block;margin:12px 0 4px;font-size:14px;color:#444}
+input,select,textarea{width:100%;box-sizing:border-box;padding:9px 10px;font-size:16px;border:1px solid #bbb;border-radius:8px;background:#fff}
+.buttons{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+button{padding:9px 18px;font-size:15px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer}
+button.primary{background:#2f6fde;border-color:#2f6fde;color:#fff}
+output{display:block;margin-top:10px;font-size:14px;color:#2f6fde;min-height:1.4em}
+</style>
+</head>
+<body>
+<div class="form">
+  <h2>${name}</h2>
+  <label>名前</label>
+  <input name="名前" placeholder="入力してください">
+  <label>数量</label>
+  <input name="数量" type="number" value="1">
+  <output name="メッセージ"></output>
+  <div class="buttons">
+    <button type="button" data-close>閉じる</button>
+    <button type="button" class="primary" data-macro="${name}_登録">登録</button>
+  </div>
+</div>
+</body>
+</html>
+`;
+  }
+  document.getElementById('macroAddForm').addEventListener('click', async () => {
+    const ctx = macroBookContext();
+    const def = uniqueBookPath(ctx.root, 'forms/', 'Form1', '.html').split('/').pop().replace(/\.html$/, '');
+    const name0 = await BookKit.dialog({ kind: 'inputBox', title: 'フォームの追加', text: 'フォーム名', def });
+    if (name0 == null || !name0.trim()) return;
+    const name = name0.trim().replace(/[\\/:*?"<>|\s]+/g, '_');
+    const path = uniqueBookPath(ctx.root, 'forms/', name, '.html');
+    const fname = path.split('/').pop().replace(/\.html$/, '');
+    addBookTab(path, formTemplate(fname));
+    // ボタンから呼ぶマクロのひな形をモジュールに足す
+    let mod = ctx.modules.find((t) => BookKit.langOf(tabPath(t)) === 'js');
+    if (!mod) mod = addBookTab(uniqueBookPath(ctx.root, 'macros/', 'Module1', '.js'), MACRO_TEMPLATE_JS);
+    const stub = `
+
+// フォーム「${fname}」の［登録］ボタンから呼ばれる（form.values に入力値）
+function ${fname}_登録() {
+  const v = form.values;
+  if (!v['名前']) { form.set('メッセージ', '名前を入力してください'); return; }
+  sheet.appendRow([v['名前'], v['数量']]);
+  form.set('メッセージ', \`\${v['名前']} を登録しました\`);
+  form.set('名前', '');
+}
+
+// フォームを開くマクロ（表の上のボタンにすると便利）
+function ${fname}_表示() {
+  showForm('${fname}');
+}
+`;
+    setTabText(mod, tabContent(mod).replace(/\s*$/, '') + stub);
+    macroModuleId = mod.id;
+    renderMacroModal();
+    macroLog('info', `フォーム「${fname}」を作成しました。左の「編集」でビジュアル編集、「▶」で表示できます。`);
+  });
+  document.getElementById('macroAddButton').addEventListener('click', async () => {
+    const tab = macroModuleTab();
+    const ctx = macroBookContext();
+    const fn = macroFnSel.value;
+    if (!tab || !fn || !ctx.base) return;
+    const module = bookRel(tab, ctx.root);
+    const list = ctx.base.macroButtons || (ctx.base.macroButtons = []);
+    const i = list.findIndex((b) => b.fn === fn && b.module === module);
+    if (i >= 0) list.splice(i, 1);
+    else {
+      const label = await BookKit.dialog({ kind: 'inputBox', title: 'ボタン化', text: `表「${sheetNameOf(ctx.base)}」の上に置くボタンの文字`, def: fn });
+      if (label == null) return;
+      list.push({ label: label.trim() || fn, module, fn });
+    }
+    scheduleSave();
+    renderSheetMacroBar();
+    refreshMacroFns();
+    showToast(i >= 0 ? 'ボタンを外しました' : '表の上にボタンを置きました');
+  });
+  document.getElementById('macroHelp').addEventListener('click', () => {
+    MACRO_API_HELP.split('\n').forEach((l) => macroLog('help', l));
+  });
+  const MACRO_API_HELP = `── 使える命令（JS。Python も同じ名前で使えます） ──
+sheet / activeSheet … いま表示している表。book.sheet('名前') で他の表
+sheet.range('A1') / range('A1:C3') / cells(行, 列) … セル・範囲（行・列は1から）
+  .value … 値（範囲なら2次元配列）。= で代入。'=SUM(A1:A3)' を入れると関数
+  .formula / .text … 式そのもの／表示される文字
+  .offset(下, 右) .resize(行数, 列数) .clear() .select() .find('文字')
+  .address .row .column .rowCount .columnCount / for (const c of range) { … }
+sheet.usedRange / lastRow / lastColumn / lastRowIn('A')
+sheet.appendRow([..]) insertRows(行, 数) deleteRows(行, 数) insertColumns deleteColumns
+sheet.sort('B', { descending: true, header: true }) / sheet.data（式のまま2次元配列）
+book.sheets / book.sheetNames / book.addSheet('名前', [[..]]) / sheet.activate()
+selection … 実行前に選んでいた範囲
+await msgBox('文字') / await inputBox('質問', '既定値') / await confirmBox('質問')
+showForm('フォーム名', { 名前: '初期値' }) … フォームを開く
+form.values / form.get('名前') / form.set('名前', 値) / form.close() … フォームから実行したとき
+log(...) / console.log(...) … この欄に表示
+実行は一括で「元に戻す」1回で戻せます。${MACRO_TIMEOUT_MS / 1000}秒で終わらないと止まります。`;
+
+  // ---------- フォームの表示 ----------
+  function resolveBookText(fromPath, href) {
+    const dir = fromPath.slice(0, fromPath.lastIndexOf('/') + 1);
+    const parts = (dir + href).split('/');
+    const out = [];
+    parts.forEach((p) => { if (p === '..') out.pop(); else if (p !== '.' && p !== '') out.push(p); });
+    const target = out.join('/');
+    const tab = tabs.find((t) => tabPath(t) === target);
+    return tab ? tabContent(tab) : null;
+  }
+  // フォームのセル連動：'B2'（対象の表）／'売上!B2'
+  function resolveBookCell(root, baseTab, ref) {
+    const p = BookKit.parseCellRef(ref);
+    if (!p) throw new Error('セル番地を読めません: ' + ref);
+    let tab = baseTab;
+    if (p.sheet) {
+      tab = tabs.find((t) => isSheetTab(t) && bookRootOf(t) === root && sheetNameOf(t) === p.sheet) || resolveTabBySheetName(p.sheet);
+      if (!tab) throw new Error('シートがありません: ' + p.sheet);
+    }
+    if (!tab) throw new Error('対象の表がありません');
+    return { tab, r: p.r, c: p.c };
+  }
+  function readBookCell(tab, r, c) {
+    if (sheet && sheet.tabId === tab.id) return String(sheetDisplayValue(r, c));
+    const rows = sheetRowsForTab(tab);
+    const raw = (rows[r] && rows[r][c]) ?? '';
+    if (!isSheetFormulaText(raw)) return String(raw);
+    try {
+      const v = valueInOtherTab(tab, r, c, new Set());
+      return typeof v === 'number' ? formatSheetNumber(v) : String(v ?? '');
+    } catch (e) { return e && e.message === 'circular' ? '#循環' : '#ERR'; }
+  }
+  function writeBookCell(tab, r, c, value) {
+    if (sheet && sheet.tabId === tab.id) {
+      ensureSheetSize(r + 1, c + 1);
+      if (setSheetCell(r, c, value)) { renderSheet(); selectSheetCell(sheet.selR, sheet.selC, false); }
+      updateHistoryButtons();
+      return;
+    }
+    const rows = sheetRowsForTab(tab).map((row) => row.slice());
+    while (rows.length <= r) rows.push([]);
+    const w = Math.max(c + 1, ...rows.map((x) => x.length));
+    rows.forEach((x) => { while (x.length < w) x.push(''); });
+    if (rows[r][c] === value) return;
+    rows[r][c] = value;
+    pushUndoForTab(tab);
+    const delim = sheetDelimiterForTab(tab) || guessDelimiter(tabContent(tab)) || ',';
+    setTabText(tab, serializeDelimited(rows, delim, /\n$/.test(tabContent(tab))));
+    renderTabs();
+    updateHistoryButtons();
+    scheduleSave();
+  }
+  function openBookForm(name, values) {
+    const ctx = macroBookContext();
+    const want = String(name).replace(/\.html?$/i, '');
+    const tab = ctx.forms.find((t) => sheetNameOf(t) === want) ||
+      tabs.find((t) => isFormTab(t) && sheetNameOf(t) === want);
+    if (!tab) { macroLog('error', 'フォームが見つかりません: ' + name); showToast('フォームが見つかりません: ' + name); return null; }
+    const root = bookRootOf(tab);
+    const baseTab = ctx.base;
+    const form = BookKit.openForm({
+      title: want,
+      html: tabContent(tab),
+      resolveText: (href) => resolveBookText(tabPath(tab), href),
+      values: values || null,
+      readCells: (refs) => {
+        const out = {};
+        refs.forEach((ref) => {
+          try { const x = resolveBookCell(root, baseTab, ref); out[ref] = readBookCell(x.tab, x.r, x.c); }
+          catch (_) { out[ref] = '#REF!'; }
+        });
+        return out;
+      },
+      writeCell: (ref, value) => {
+        const x = resolveBookCell(root, baseTab, ref);
+        writeBookCell(x.tab, x.r, x.c, value);
+      },
+      onMacro: async (macroName, vals) => {
+        const mod = tabs.filter((t) => isMacroTab(t) && bookRootOf(t) === root)
+          .find((t) => BookKit.functionsIn(tabContent(t), BookKit.langOf(tabPath(t))).includes(macroName));
+        if (!mod) return { error: 'マクロが見つかりません: ' + macroName };
+        const res = await runMacro({ module: bookRel(mod, root), fn: macroName, form: { name: want, values: vals } });
+        return { set: res.form ? res.form.set : null, close: !!(res.form && res.form.close), error: res.ok ? null : res.error };
+      }
+    });
+    return form;
+  }
+
+  // ---------- 表の上のマクロボタン ----------
+  function renderSheetMacroBar() {
+    const tab = getActiveTab();
+    const list = isTableMode() && tab ? (tab.macroButtons || []) : [];
+    sheetMacroBar.classList.toggle('hidden', !list.length);
+    sheetMacroBar.innerHTML = '';
+    list.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sheet-macro-chip';
+      btn.textContent = '▶ ' + b.label;
+      btn.title = `${b.module} の ${b.fn} を実行`;
+      btn.addEventListener('click', () => runMacro({ module: b.module, fn: b.fn }));
+      sheetMacroBar.appendChild(btn);
+    });
+  }
+
+  // ---------- ブックをZIPに（単体で動く index.html 付き） ----------
+  async function exportBookZip() {
+    flushSheetEdits();
+    const ctx = macroBookContext();
+    if (!ctx.sheets.length) { showToast('書き出す表がありません'); return; }
+    // ブックのフォルダ内ならその相対パス、名前のない表は sheets/名前.csv
+    const sheetPath = (t) => {
+      const p = tabPath(t);
+      if (p && (!ctx.root || p.startsWith(ctx.root))) return bookRel(t, ctx.root);
+      return 'sheets/' + sheetNameOf(t).replace(/[\\/:*?"<>|\s]+/g, '_') + '.csv';
+    };
+    const sheets = ctx.sheets.map((t) => ({
+      name: sheetNameOf(t), path: sheetPath(t),
+      delim: sheetDelimiterForTab(t) || guessDelimiter(tabContent(t)),
+      text: tabContent(t), buttons: t.macroButtons || []
+    }));
+    const macros = ctx.modules.map((t) => ({ path: bookRel(t, ctx.root), text: tabContent(t) }));
+    const forms = ctx.forms.map((t) => ({ path: bookRel(t, ctx.root), text: tabContent(t) }));
+    const others = tabs.filter((t) => /(^|\/)forms\/[^/]+\.css$/i.test(tabPath(t)) && bookRootOf(t) === ctx.root)
+      .map((t) => ({ path: bookRel(t, ctx.root), text: tabContent(t) }));
+    const files = {};
+    sheets.forEach((s) => { files[s.path] = s.text; });
+    macros.concat(forms, others).forEach((f) => { files[f.path] = f.text; });
+    const appData = {
+      format: BookKit.FORMAT, version: 1, title: ctx.title,
+      sheets: sheets.map(({ name, path, delim, buttons }) => ({ name, path, delim, buttons })),
+      macros: macros.map((m) => ({ path: m.path, lang: BookKit.langOf(m.path) })),
+      forms: forms.map((f) => ({ path: f.path })),
+      active: ctx.base ? sheetNameOf(ctx.base) : sheets[0].name,
+      files
+    };
+    let appHtml = null;
+    try {
+      const [tpl, runtime, kit] = await Promise.all(['book-app.html', 'macro-runtime.js', 'book-kit.js']
+        .map((u) => fetch(u + '?v=20261221c').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
+      appHtml = BookKit.buildAppHtml(tpl, appData, { engine: sheetEngineSource(), runtime, kit });
+    } catch (e) {
+      showToast('単体版（index.html）を作れませんでした。表とマクロだけ書き出します');
+    }
+    const blob = await BookKit.zip(BookKit.bookFiles({
+      title: ctx.title, sheets, macros, forms, others, active: appData.active
+    }, appHtml));
+    BookKit.download(blob, ctx.title.replace(/[\\/:*?"<>|]+/g, '_') + '.zip');
+    showToast('ブックをZIPで書き出しました（index.html をブラウザで開くと単体で動きます）');
+  }
+  document.getElementById('macroExport').addEventListener('click', exportBookZip);
+
+  // ZIP を開いたとき：book.json があればボタン配置などを戻す
+  function restoreBookFromManifest(prefix, manifest) {
+    if (!manifest || manifest.format !== BookKit.FORMAT) return;
+    (manifest.sheets || []).forEach((s) => {
+      const tab = tabs.find((t) => tabPath(t) === prefix + s.path);
+      if (!tab) return;
+      tab.viewMode = 'table';
+      if (Array.isArray(s.buttons) && s.buttons.length) tab.macroButtons = s.buttons.map((b) => ({ label: b.label, module: b.module, fn: b.fn }));
+    });
+    const act = (manifest.sheets || []).find((s) => s.name === manifest.active);
+    const tab = act && tabs.find((t) => tabPath(t) === prefix + act.path);
+    return tab ? tab.id : null;
+  }
+
+  // ---------- AI にマクロを書いてもらう ----------
+  // 「AI用コピー」：ルール・API・このブックの中身（表の先頭行、既存マクロ、フォームの部品）をまとめた指示文
+  // 「AI回答を取込」：回答からコードブロックを取り出して、モジュール（同名の関数は置き換え）やフォームに入れる
+  const AI_ASK_PLACEHOLDER = '（ここに、やりたいことを具体的に書いてください。例：売上シートのD列に 数量×単価 を入れ、最後の行に合計を出す）';
+  function aiCsvPreview(t, maxRows) {
+    const rows = (sheet && sheet.tabId === t.id ? sheet.rows : sheetRowsForTab(t));
+    let h = rows.length;
+    while (h > 0 && rows[h - 1].every((v) => String(v ?? '') === '')) h--;
+    let w = 0;
+    rows.slice(0, h).forEach((r) => { for (let c = r.length - 1; c >= w; c--) if (String(r[c] ?? '') !== '') { w = c + 1; break; } });
+    const cut = (v) => { const x = String(v ?? '').replace(/\n/g, '⏎'); return x.length > 40 ? x.slice(0, 40) + '…' : x; };
+    const head = rows.slice(0, Math.min(h, maxRows)).map((r) => r.slice(0, w).map(cut).join(',')).join('\n');
+    return { h, w, text: head };
+  }
+  function aiFormSummary(t) {
+    try {
+      const doc = new DOMParser().parseFromString(tabContent(t), 'text/html');
+      const names = [...doc.querySelectorAll('[name]')].map((e) => e.getAttribute('name'));
+      const macros = [...doc.querySelectorAll('[data-macro]')].map((e) => e.getAttribute('data-macro')).filter(Boolean);
+      const cells = [...doc.querySelectorAll('[data-cell]')].map((e) => e.getAttribute('data-cell'));
+      return `入力欄: ${names.join(', ') || 'なし'} ／ ボタンのマクロ: ${macros.join(', ') || 'なし'}` +
+        (cells.length ? ` ／ セル連動: ${cells.join(', ')}` : '');
+    } catch (_) { return ''; }
+  }
+  function buildAiPrompt() {
+    const ctx = macroBookContext();
+    const cur = macroModuleTab();
+    const lang = cur ? BookKit.langOf(tabPath(cur)) : 'js';
+    const sheets = ctx.sheets.map((t) => {
+      const p = aiCsvPreview(t, 8);
+      return `■ シート「${sheetNameOf(t)}」（データ ${p.h}行×${p.w}列。1行目が見出し。先頭${Math.min(p.h, 8)}行）\n${p.text || '（空）'}`;
+    }).join('\n\n');
+    const mods = ctx.modules.map((t) => `- ${bookRel(t, ctx.root)}: ${BookKit.functionsIn(tabContent(t), BookKit.langOf(tabPath(t))).join(', ') || '（関数なし）'}`).join('\n');
+    const forms = ctx.forms.map((t) => `- ${sheetNameOf(t)}（forms/${sheetNameOf(t)}.html）: ${aiFormSummary(t)}`).join('\n');
+    const curCode = cur && tabContent(cur).length <= 8000
+      ? `\n\n# いま開いているモジュール（${bookRel(cur, ctx.root)}。直す場合は関数ごと書き直して出す）\n\`\`\`${lang === 'py' ? 'python' : 'js'}\n${tabContent(cur).trim()}\n\`\`\`` : '';
+    return `あなたは「CliPage」（ブラウザで動く表計算アプリ）のマクロを書くアシスタントです。次のルールを必ず守ってください。
+
+# 出力のルール
+- 言語は ${lang === 'py' ? 'Python（Pyodide）' : 'JavaScript'}。マクロは「引数なしの関数」（${lang === 'py' ? 'def 名前():' : 'function 名前() { … }'}）として書く。関数名は日本語でもよい。
+- コードは \`\`\`${lang === 'py' ? 'python' : 'js'} のコードブロックにまとめる。同じ名前の関数は丸ごと置き換えられるので、直すときは関数全体を出す。
+- フォームが必要なら、その HTML 全体を \`\`\`html のコードブロックで出す（<title> がフォーム名になる）。
+- 実行環境は Web Worker。DOM・fetch・外部ライブラリ・import は使えない。表の操作は下の API だけを使う。
+- msgBox / inputBox / confirmBox で入力や確認を待つときは await を付け、その関数は ${lang === 'py' ? 'async def' : 'async function'} にする。
+- 行・列番号は1から。セル番地は 'A1' 形式。関数（=SUM(...) など）は文字列で値に入れれば式になる。
+- ${MACRO_TIMEOUT_MS / 1000}秒以内に終わる処理にする。1回の実行は「元に戻す」1回で戻せる。
+
+# 使える API
+${MACRO_API_HELP.replace(/^── .* ──\n/, '')}
+activeCell … 実行時に選んでいるセル。range.formulaR1C1 = '=RC[-1]*2' で相対参照の式
+
+# フォームの書き方（必要なときだけ）
+- 入力欄に name="名前" → マクロ側で form.values['名前'] として読める。form.set('名前', 値) で書き換え、form.close() で閉じる。
+- ボタン（図形などでも可）に data-macro="関数名" → クリックでその関数が動く。data-close を付けると閉じるボタン。
+- data-cell="B2" や data-cell="シート名!B2" → セルと連動（入力欄は双方向、それ以外は表示のみ。data-cell-mode="both" で双方向）。
+- フォームはマクロから showForm('フォーム名') で開く。
+
+# このブックの中身（ブック名: ${ctx.title}）
+${sheets || '（表なし）'}
+
+既存のマクロ:
+${mods || '（なし）'}
+
+フォーム:
+${forms || '（なし）'}${curCode}
+
+# やりたいこと
+${AI_ASK_PLACEHOLDER}
+`;
+  }
+  document.getElementById('macroAiCopy').addEventListener('click', async () => {
+    flushSheetEdits();
+    await BookKit.textDialog({
+      title: 'AI用の指示（やりたいことを書いてからコピー）',
+      text: '最後の「やりたいこと」を書き換えてから「コピー」を押し、ChatGPT や Claude などに貼り付けてください。回答は「AI回答を取込」で取り込めます。',
+      value: buildAiPrompt(), copyText: 'コピー', selectFrom: AI_ASK_PLACEHOLDER
+    });
+  });
+
+  // 関数のかたまり（直前のコメント行を含む）を取り出す
+  function codeFunctionBlocks(code, lang) {
+    const out = [];
+    const lines = code.split('\n');
+    const startRe = lang === 'py' ? /^(?:async\s+)?def\s+([^\s(]+)\s*\(/ : /^(?:export\s+)?(?:async\s+)?function\s*\*?\s*([^\s(]+)\s*\(/;
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(startRe);
+      if (!m) continue;
+      let from = i;
+      while (from > 0 && /^\s*(\/\/|#)/.test(lines[from - 1]) && !/^\s*$/.test(lines[from - 1])) from--;
+      let to = i;
+      if (lang === 'py') {
+        to = i + 1;
+        while (to < lines.length && (lines[to].trim() === '' || /^\s/.test(lines[to]))) to++;
+        while (to > i + 1 && lines[to - 1].trim() === '') to--;
+        to -= 1;
+      } else {
+        // 波かっこの対応（文字列・コメントは読み飛ばす）
+        const text = lines.slice(i).join('\n');
+        let depth = 0, k = 0, started = false, q = null;
+        for (; k < text.length; k++) {
+          const ch = text[k], nx = text[k + 1];
+          if (q) { if (ch === '\\') { k++; continue; } if (ch === q) q = null; continue; }
+          if (ch === '/' && nx === '/') { k = text.indexOf('\n', k); if (k < 0) k = text.length; continue; }
+          if (ch === '/' && nx === '*') { k = text.indexOf('*/', k + 2); if (k < 0) k = text.length; k++; continue; }
+          if (ch === '"' || ch === "'" || ch === '`') { q = ch; continue; }
+          if (ch === '{') { depth++; started = true; }
+          else if (ch === '}') { depth--; if (started && depth === 0) break; }
+        }
+        to = i + text.slice(0, k + 1).split('\n').length - 1;
+      }
+      out.push({ name: m[1], from, to, text: lines.slice(from, to + 1).join('\n') });
+      i = to;
+    }
+    return out;
+  }
+  function mergeFunctions(oldCode, newCode, lang) {
+    let lines = oldCode.split('\n');
+    const added = [], replaced = [];
+    const incoming = codeFunctionBlocks(newCode, lang);
+    if (!incoming.length) {
+      return { code: oldCode.replace(/\s*$/, '') + '\n\n' + newCode.trim() + '\n', added: ['（コード）'], replaced };
+    }
+    // 関数の外にある行（定数など）は、まだ無ければ先頭側に足す
+    const nl = newCode.split('\n');
+    const inside = new Set();
+    incoming.forEach((b) => { for (let i = b.from; i <= b.to; i++) inside.add(i); });
+    const loose = nl.filter((l, i) => !inside.has(i) && l.trim() !== '' && !oldCode.includes(l.trim())).join('\n');
+    for (const b of incoming) {
+      const cur = codeFunctionBlocks(lines.join('\n'), lang).find((x) => x.name === b.name);
+      if (cur) {
+        lines.splice(cur.from, cur.to - cur.from + 1, ...b.text.split('\n'));
+        replaced.push(b.name);
+      } else {
+        lines = lines.join('\n').replace(/\s*$/, '').split('\n').concat(['', ...b.text.split('\n')]);
+        added.push(b.name);
+      }
+    }
+    let code = lines.join('\n').replace(/\s*$/, '') + '\n';
+    if (loose.trim()) code = loose.trim() + '\n\n' + code;
+    return { code, added, replaced };
+  }
+  document.getElementById('macroAiImport').addEventListener('click', async () => {
+    const text = await BookKit.textDialog({
+      title: 'AIの回答を取り込む',
+      text: 'AIの回答をそのまま貼り付けてください。```js／```python のコードはモジュールへ（同じ名前の関数は置き換え）、```html はフォームとして取り込みます。',
+      value: '', placeholder: 'ここに貼り付け', okText: '取り込む'
+    });
+    if (!text || !text.trim()) return;
+    const ctx = macroBookContext();
+    const blocks = [];
+    const re = /```([\w+-]*)[^\n]*\n([\s\S]*?)```/g;
+    let m;
+    while ((m = re.exec(text)) !== null) blocks.push({ lang: m[1].toLowerCase(), code: m[2] });
+    if (!blocks.length) blocks.push({ lang: '', code: text });
+    const report = [];
+    for (const b of blocks) {
+      let lang = /^(py|python)$/.test(b.lang) ? 'py' : /^(html?|xml)$/.test(b.lang) ? 'html'
+        : /^(js|javascript|ts|typescript|)$/.test(b.lang) ? 'js' : 'skip';
+      if (!b.lang) lang = /^\s*<(!doctype|html|div|form)/i.test(b.code) ? 'html' : /^\s*(async\s+)?def\s/m.test(b.code) ? 'py' : 'js';
+      if (lang === 'skip') continue;
+      if (lang === 'html') {
+        const t = (b.code.match(/<title>([^<]+)<\/title>/i) || [])[1];
+        const name = (t || 'Form' + (ctx.forms.length + 1)).trim().replace(/[\\/:*?"<>|\s]+/g, '_');
+        const exist = ctx.forms.find((f) => sheetNameOf(f) === name);
+        if (exist) { pushUndoForTab(exist); setTabText(exist, b.code.trim() + '\n'); report.push(`フォーム「${name}」を置き換え`); }
+        else { addBookTab(uniqueBookPath(ctx.root, 'forms/', name, '.html'), b.code.trim() + '\n'); report.push(`フォーム「${name}」を追加`); }
+        continue;
+      }
+      let mod = macroModuleTab();
+      if (!mod || BookKit.langOf(tabPath(mod)) !== lang) mod = ctx.modules.find((t) => BookKit.langOf(tabPath(t)) === lang);
+      if (!mod) mod = addBookTab(uniqueBookPath(ctx.root, 'macros/', 'Module1', lang === 'py' ? '.py' : '.js'), '');
+      const res = mergeFunctions(tabContent(mod), b.code, lang);
+      pushUndoForTab(mod);
+      setTabText(mod, res.code);
+      macroModuleId = mod.id;
+      if (res.replaced.length) report.push(`${bookRel(mod, ctx.root)}：${res.replaced.join(', ')} を置き換え`);
+      if (res.added.length) report.push(`${bookRel(mod, ctx.root)}：${res.added.join(', ')} を追加`);
+    }
+    renderTabs();
+    scheduleSave();
+    renderMacroModal();
+    if (!report.length) { macroLog('error', '取り込めるコードが見つかりませんでした（```js などのコードブロックを含めて貼り付けてください）'); return; }
+    report.forEach((r) => macroLog('ok', '取込: ' + r));
+    showToast('AIの回答を取り込みました');
+  });
+
+  // ---------- マクロの記録（Excel の「マクロの記録」「相対参照で記録」） ----------
+  // 表への操作（入力・削除・貼り付け・フィル・行列の挿入削除・並べ替え・シート切替）を JS に変換して
+  // モジュールへ追記する。相対参照では「実行時に選んでいるセル（activeCell）」を起点 base にする。
+  const macroRecBar = document.getElementById('macroRecBar');
+  const macroRec = { on: false, relative: false, name: '', lines: [], tabId: null, origin: null,
+    baseDeclared: false, count: 0, start: null, root: '', undoNoted: false };
+  function recLit(v) {
+    const s = String(v ?? '');
+    if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(s) && s.length < 16) return s;
+    return "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n') + "'";
+  }
+  function recGrid(rows) { return '[' + rows.map((row) => '[' + row.map(recLit).join(', ') + ']').join(', ') + ']'; }
+  function recA1(r, c) { return colName(c) + (r + 1); }
+  function recAddr(r1, c1, r2, c2) { return recA1(r1, c1) + (r1 !== r2 || c1 !== c2 ? ':' + recA1(r2, c2) : ''); }
+  // 式のA1参照を、置くセルからの相対（R1C1）に。$付きは絶対のまま
+  function recToR1C1(f, r, c) {
+    return String(f).split(/("(?:[^"]|"")*")/).map((part, i) => (i % 2 ? part : part.replace(
+      /(^|[^A-Za-z0-9_.])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(])/g,
+      (m, pre, ca, col, ra, row) => {
+        let cc = 0;
+        for (const ch of col) cc = cc * 26 + (ch.charCodeAt(0) - 64);
+        cc -= 1;
+        const rr = Number(row) - 1;
+        const rs = ra ? 'R' + (rr + 1) : (rr === r ? 'R' : 'R[' + (rr - r) + ']');
+        const cs = ca ? 'C' + (cc + 1) : (cc === c ? 'C' : 'C[' + (cc - c) + ']');
+        return pre + rs + cs;
+      }))).join('');
+  }
+  function recTarget(r1, c1, r2, c2) {
+    const multi = r1 !== r2 || c1 !== c2;
+    if (!macroRec.relative) return `range('${recAddr(r1, c1, r2, c2)}')`;
+    const dr = r1 - macroRec.origin.r, dc = c1 - macroRec.origin.c;
+    return (dr || dc ? `base.offset(${dr}, ${dc})` : 'base') + (multi ? `.resize(${r2 - r1 + 1}, ${c2 - c1 + 1})` : '');
+  }
+  function recRow(r) { return macroRec.relative ? `base.offset(${r - macroRec.origin.r}, 0).row` : String(r + 1); }
+  function recCol(c) { return macroRec.relative ? `base.offset(0, ${c - macroRec.origin.c}).column` : `'${colName(c)}'`; }
+  function recPush(line) {
+    macroRec.lines.push('  ' + line);
+    macroRec.count++;
+    renderMacroRecBar();
+  }
+  // 別のシートで操作したら、シートを切り替える行を入れる
+  function recEnsureSheet() {
+    if (!sheet || sheet.tabId === macroRec.tabId) return;
+    const tab = tabs.find((t) => t.id === sheet.tabId);
+    macroRec.tabId = sheet.tabId;
+    macroRec.lines.push(`  book.sheet(${recLit(sheetNameOf(tab))}).activate();`);
+    if (macroRec.relative) {
+      macroRec.lines.push(`  ${macroRec.baseDeclared ? '' : 'let '}base = activeCell; // このシートの A1 が起点`);
+      macroRec.baseDeclared = true;
+      macroRec.origin = { r: 0, c: 0 };
+    }
+  }
+  // 範囲に書き込んだ結果を記録（式は相対参照なら R1C1 で）
+  function recordSheetWrite(r1, c1, r2, c2) {
+    if (!macroRec.on || !sheet) return;
+    recEnsureSheet();
+    const raw = [];
+    for (let r = r1; r <= r2; r++) {
+      const row = [];
+      for (let c = c1; c <= c2; c++) row.push(String((sheet.rows[r] && sheet.rows[r][c]) ?? ''));
+      raw.push(row);
+    }
+    const t = recTarget(r1, c1, r2, c2);
+    const anyFormula = raw.some((row) => row.some(isSheetFormulaText));
+    if (raw.every((row) => row.every((v) => v === ''))) { recPush(`${t}.clear();`); return; }
+    if (r1 === r2 && c1 === c2) {
+      const v = raw[0][0];
+      if (!isSheetFormulaText(v)) recPush(`${t}.value = ${recLit(v)};`);
+      else if (macroRec.relative) recPush(`${t}.formulaR1C1 = ${recLit(recToR1C1(v, r1, c1))};`);
+      else recPush(`${t}.formula = ${recLit(v)};`);
+      return;
+    }
+    if (!anyFormula) recPush(`${t}.values = ${recGrid(raw)};`);
+    else if (macroRec.relative) {
+      recPush(`${t}.formulasR1C1 = ${recGrid(raw.map((row, i) => row.map((v, j) => (isSheetFormulaText(v) ? recToR1C1(v, r1 + i, c1 + j) : v))))};`);
+    } else recPush(`${t}.formulas = ${recGrid(raw)};`);
+  }
+  function recordSheetAction(kind, a) {
+    if (!macroRec.on || !sheet) return;
+    recEnsureSheet();
+    switch (kind) {
+      case 'addRow': recPush(`sheet.insertRows(${macroRec.relative ? recRow(a.r) + ' + 1' : a.r + 2});`); break;
+      case 'delRow': recPush(`sheet.deleteRows(${recRow(a.r)});`); break;
+      case 'addCol': recPush(`sheet.insertColumns(${macroRec.relative ? recCol(a.c) + ' + 1' : a.c + 2});`); break;
+      case 'delCol': recPush(`sheet.deleteColumns(${recCol(a.c)});`); break;
+      case 'sort': recPush(`sheet.sort(${recCol(a.c)}, { descending: ${a.desc}, header: ${a.header} });`); break;
+    }
+  }
+  function recordSheetUndo() {
+    if (!macroRec.on) return;
+    macroRec.lines.push('  // ※ここで「元に戻す／やり直し」をしました（記録には反映されません。不要な行は消してください）');
+    if (!macroRec.undoNoted) { macroRec.undoNoted = true; showToast('「元に戻す」は記録されません。記録後にコードから消してください'); }
+  }
+  function renderMacroRecBar() {
+    document.body.classList.toggle('macro-recording', macroRec.on);
+    const btn = document.getElementById('sheetRecBtn');
+    if (btn) btn.textContent = macroRec.on ? '■ 記録終了' : '● 記録';
+    if (!macroRec.on) { macroRecBar.classList.add('hidden'); return; }
+    macroRecBar.classList.remove('hidden');
+    document.getElementById('macroRecName').textContent = macroRec.name;
+    document.getElementById('macroRecCount').textContent = `${macroRec.count}操作`;
+    document.getElementById('macroRecRelative').checked = macroRec.relative;
+  }
+  function recSelection() {
+    const b = sheetSelectionBounds();
+    return { r: sheet.selR, c: sheet.selC, r1: b.r1, c1: b.c1, r2: b.r2, c2: b.c2 };
+  }
+  function setRecordRelative(on) {
+    if (!macroRec.on || macroRec.relative === on) return;
+    if (on && sheet && !macroRec.count && sheet.tabId === macroRec.tabId) {
+      // まだ何も記録していなければ、記録開始時のセル（＝実行時に選んでいるセル）を起点にする
+      macroRec.lines.push(`  ${macroRec.baseDeclared ? '' : 'let '}base = activeCell; // 実行時に選んでいるセルが起点（相対参照）`);
+      macroRec.baseDeclared = true;
+      macroRec.origin = { r: macroRec.start.r, c: macroRec.start.c };
+    } else if (on && sheet) {
+      recEnsureSheet();
+      // 絶対参照の間は選択を動かしていないので、いまの選択を選んでから起点にする
+      const s = recSelection();
+      macroRec.lines.push(`  range('${recA1(s.r, s.c)}').select();`);
+      macroRec.lines.push(`  ${macroRec.baseDeclared ? '' : 'let '}base = activeCell; // ここから相対参照で記録`);
+      macroRec.baseDeclared = true;
+      macroRec.origin = { r: s.r, c: s.c };
+    } else {
+      macroRec.lines.push('  // ここから絶対参照で記録');
+    }
+    macroRec.relative = on;
+    try { localStorage.setItem('clipage_rec_relative', on ? '1' : '0'); } catch (_) {}
+    renderMacroRecBar();
+  }
+  async function startMacroRecording() {
+    if (macroRec.on) return;
+    if (!isTableMode() || !sheet) { showToast('表計算表示の表で記録を始めてください'); return; }
+    flushSheetEdits();
+    const ctx = macroBookContext();
+    const taken = new Set(ctx.modules.flatMap((t) => BookKit.functionsIn(tabContent(t), BookKit.langOf(tabPath(t)))));
+    let n = 1;
+    while (taken.has('記録' + n)) n++;
+    const name0 = await BookKit.dialog({ kind: 'inputBox', title: 'マクロの記録',
+      text: 'マクロ名（記録中は表の上の帯で「相対参照」を切り替えられます）', def: '記録' + n });
+    if (name0 == null) return;
+    let name = (name0.trim() || '記録' + n).replace(/[^\p{L}\p{N}_$]/gu, '_');
+    if (/^\p{N}/u.test(name)) name = '_' + name;
+    if (taken.has(name)) { let i = 2; while (taken.has(name + '_' + i)) i++; name = name + '_' + i; }
+    let rel = false;
+    try { rel = localStorage.getItem('clipage_rec_relative') === '1'; } catch (_) {}
+    const s = recSelection();
+    Object.assign(macroRec, { on: true, relative: rel, name, lines: [], tabId: sheet.tabId,
+      origin: { r: s.r, c: s.c }, baseDeclared: false, count: 0, start: s, root: ctx.root, undoNoted: false });
+    if (rel) {
+      macroRec.lines.push('  let base = activeCell; // 実行時に選んでいるセルが起点（相対参照）');
+      macroRec.baseDeclared = true;
+    }
+    if (!macroModal.classList.contains('hidden')) closeMacroModal();
+    renderMacroRecBar();
+    showToast(`「${name}」を記録しています。終わったら「■ 停止」`);
+    focusSheetGrid();
+  }
+  function stopMacroRecording() {
+    if (!macroRec.on) return;
+    flushSheetEdits();
+    // 最後の選択位置も記録（Excel と同じく、実行後に同じ場所が選ばれる）
+    if (sheet && macroRec.count) {
+      recEnsureSheet();
+      const s = recSelection();
+      const st = macroRec.start;
+      if (!st || s.r1 !== st.r1 || s.c1 !== st.c1 || s.r2 !== st.r2 || s.c2 !== st.c2 || sheet.tabId !== macroRec.tabId) {
+        macroRec.lines.push(`  ${recTarget(s.r1, s.c1, s.r2, s.c2)}.select();`);
+      }
+    }
+    macroRec.on = false;
+    renderMacroRecBar();
+    if (!macroRec.count) { showToast('操作がなかったので記録しませんでした'); return; }
+    const d = new Date();
+    const stamp = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const code = `\n\n// 記録したマクロ（${stamp}、${macroRec.lines.some((l) => /base = activeCell/.test(l)) ? '相対参照あり' : '絶対参照'}）\n` +
+      `function ${macroRec.name}() {\n${macroRec.lines.join('\n')}\n}\n`;
+    const root = macroRec.root;
+    let mod = tabs.find((t) => isMacroTab(t) && bookRootOf(t) === root && BookKit.langOf(tabPath(t)) === 'js');
+    if (!mod) mod = addBookTab(uniqueBookPath(root, 'macros/', 'Module1', '.js'), '// 記録したマクロ（VBA の標準モジュールに相当）');
+    setTabText(mod, tabContent(mod).replace(/\s*$/, '') + code);
+    renderTabs();
+    scheduleSave();
+    showToast(`「${macroRec.name}」を記録しました（${macroRec.count}操作）`);
+    openMacroModal(mod.id);
+    macroFnSel.value = macroRec.name;
+    refreshMacroFns(false);
+    const line = tabContent(mod).split('\n').findIndex((l) => l.startsWith(`function ${macroRec.name}(`)) + 1;
+    if (line > 0) jumpToMacroLine(tabPath(mod), line);
+  }
+  document.getElementById('macroRecStop').addEventListener('click', stopMacroRecording);
+  document.getElementById('macroRecRelative').addEventListener('change', (e) => setRecordRelative(e.target.checked));
+  document.getElementById('macroRecord').addEventListener('click', () => {
+    closeMacroModal();
+    startMacroRecording();
+  });
+
+  // キー操作：Alt+F11（VBAエディタ）／Alt+F8（マクロ一覧）／F5（実行）／Esc（閉じる）
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey && (e.key === 'F11' || e.key === 'F8')) {
+      e.preventDefault();
+      if (macroModal.classList.contains('hidden')) openMacroModal(); else closeMacroModal();
+      return;
+    }
+    if (macroModal.classList.contains('hidden') || document.querySelector('.bk-overlay')) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeMacroModal(); }
+    else if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.activeElement === macroCode)) {
+      e.preventDefault(); runSelectedMacro();
+    }
+  }, true);
+
   const SHEET_DEFAULT_COL_W = 92;
   const SHEET_DEFAULT_ROW_H = 38;
   function sheetColWidth(c, tabOverride) {
@@ -2619,10 +3772,18 @@
   // 他タブ参照：'タブ名'!A1 / タブ名!A1:B3。タブ名はタイトルかファイル名（拡張子なしでも可）
   function resolveTabBySheetName(name) {
     const target = String(name).trim();
-    return tabs.find((t) => t.title === target) ||
+    const noExt = (x) => String(x || '').replace(/\.[^./]+$/, '');
+    const base = (x) => noExt(String(x || '').split('/').pop());
+    const exact = tabs.find((t) => t.title === target) ||
       tabs.find((t) => t.fileName === target) ||
-      tabs.find((t) => (t.fileName || '').replace(/\.[^.]+$/, '') === target) ||
-      null;
+      tabs.find((t) => noExt(t.fileName) === target);
+    if (exact) return exact;
+    // フォルダ内（ZIPのsheets/など）の表も、ファイル名だけで参照できるように。同じフォルダの表を優先
+    const hits = tabs.filter((t) => base(t.fileName) === target || base(t.title) === target);
+    if (hits.length <= 1) return hits[0] || null;
+    const cur = sheet && tabs.find((t) => t.id === sheet.tabId);
+    const dir = cur && cur.fileName ? cur.fileName.slice(0, cur.fileName.lastIndexOf('/') + 1) : '';
+    return hits.find((t) => (t.fileName || '').startsWith(dir) && !(t.fileName || '').slice(dir.length).includes('/')) || hits[0];
   }
   function sheetRowsForTab(tab) {
     if (sheet && sheet.tabId === tab.id) return sheet.rows;
@@ -4003,6 +5164,7 @@
     clearSheetClip();
     sheet.rows[r][c] = value;
     commitSheetToText();
+    if (macroRec.on) recordSheetWrite(r, c, r, c);
     return true;
   }
   let sheetWrap = localStorage.getItem('jota_pwa_sheet_wrap') !== '0';
@@ -4199,6 +5361,7 @@
     if (!changed) { renderSheet(); return; }
     pushUndoSnapshot(true);
     writes.forEach(([r, c, v]) => { sheet.rows[r][c] = v; });
+    if (macroRec.on) recordSheetWrite(target.r1, target.c1, target.r2, target.c2);
     commitSheetToText();
     renderSheet();
     const combined = {
@@ -4438,6 +5601,8 @@
       case 'formulaCommit': commitFormulaEdit(true); break;
       case 'formulaCancel': cancelFormulaEdit(); break;
       case 'xlsx': exportSheetXlsx(); break;
+      case 'macro': openMacroModal(); break;
+      case 'record': if (macroRec.on) stopMacroRecording(); else startMacroRecording(); break;
       case 'textView': setTableView(false); break;
       case 'rangeMode': {
         sheetRangeMode = !sheetRangeMode;
@@ -4497,28 +5662,33 @@
         renderSheet(); selectSheetCell(selR, selC, false); scheduleSave();
         break;
       case 'addRow':
+        recordSheetAction('addRow', { r: selR });
         shiftSheetSizes('row', selR, 1); shiftSheetMeta('row', selR, 1);
         sheetStructuralChange(() => sheet.rows.splice(selR + 1, 0, Array(sheet.cols).fill('')));
         selectSheetCell(selR + 1, selC);
         break;
       case 'addCol':
+        recordSheetAction('addCol', { c: selC });
         shiftSheetSizes('col', selC, 1); shiftSheetMeta('col', selC, 1);
         sheetStructuralChange(() => sheet.rows.forEach((r) => r.splice(selC + 1, 0, '')));
         selectSheetCell(selR, selC + 1);
         break;
       case 'delRow':
         if (sheet.rows.length <= 1) { showToast('最後の1行は削除できません'); break; }
+        recordSheetAction('delRow', { r: selR });
         shiftSheetSizes('row', selR, -1); shiftSheetMeta('row', selR, -1);
         sheetStructuralChange(() => sheet.rows.splice(selR, 1));
         break;
       case 'delCol':
         if (sheet.cols <= 1) { showToast('最後の1列は削除できません'); break; }
+        recordSheetAction('delCol', { c: selC });
         shiftSheetSizes('col', selC, -1); shiftSheetMeta('col', selC, -1);
         sheetStructuralChange(() => sheet.rows.forEach((r) => r.splice(selC, 1)));
         break;
       case 'sortAsc': case 'sortDesc': {
         const dir = action === 'sortAsc' ? 1 : -1;
         const head = sheetHeaderFixed.checked && sheet.rows.length > 1 ? 1 : 0;
+        recordSheetAction('sort', { c: selC, desc: dir < 0, header: !!head });
         sheetStructuralChange(() => {
           // 用意しただけの空き行は並べ替え対象にしない（降順で先頭に来てしまう）
           let lastData = sheet.rows.length - 1;
@@ -4942,6 +6112,7 @@
         sheet.rows[r][c] = isSheetFormulaText(value) ? shiftFormulaRefs(value, r - fromR, c - fromC) : value;
       }
     }
+    if (macroRec.on) recordSheetWrite(R.r1, R.c1, R.r2, R.c2);
     commitSheetToText();
     renderSheet();
     selectSheetCell(sheet.selR, sheet.selC, false);
@@ -4965,6 +6136,7 @@
         sheet.rows[r][c] = isSheetFormulaText(v) ? shiftFormulaRefs(v, r - sr, c - sc) : v;
       }
     }
+    if (macroRec.on) recordSheetWrite(R.r1, R.c1, R.r2, R.c2);
     commitSheetToText();
     renderSheet();
     selectSheetCell(sheet.selR, sheet.selC, false);
@@ -5021,6 +6193,10 @@
         }
         sheet.rows[b.r1 + dr][b.c1 + dc] = v;
       }
+    }
+    if (macroRec.on) {
+      if (internal && internal.cut && internal.tabId === tab.id) recordSheetWrite(internal.r1, internal.c1, internal.r2, internal.c2);
+      recordSheetWrite(b.r1, b.c1, b.r1 + outH - 1, b.c1 + outW - 1);
     }
     if (internal && internal.cut) sheetClip = null;
     commitSheetToText();
@@ -6345,6 +7521,7 @@
     }
     commitSheetToText();
     renderSheet();
+    if (macroRec.on) recordSheetWrite(b.r1, b.c1, b.r2, b.c2);
   }
   async function editCopy(cut) {
     if (isTableMode() && sheet) {
@@ -7920,6 +9097,7 @@
     tab.encoding = encoding;
     tab.lineEnding = lineEnding;
     tab.savedHash = contentHash(text);
+    if (isMacroTab(tab)) tab.macroUntrusted = true; // 他人のマクロを勝手に動かさない（初回実行時に確認）
     tabs.push(tab);
     if (handle) fileHandles.set(tab.id, handle);
     return tab;
@@ -7946,8 +9124,19 @@
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (/\.zip$/i.test(file.name) || file.type === 'application/zip') {
           const entries = await unzipEntries(bytes);
+          // CliPage で書き出したブック（book.json）なら、単体版の index.html は開かない
+          const manifestEntry = entries.find((en) => /(^|\/)book\.json$/.test(en.name));
+          let bookManifest = null, bookPrefix = '';
+          if (manifestEntry) {
+            try {
+              bookManifest = JSON.parse(new TextDecoder().decode(manifestEntry.bytes));
+              if (bookManifest.format !== BookKit.FORMAT) bookManifest = null;
+              else bookPrefix = manifestEntry.name.slice(0, manifestEntry.name.length - 'book.json'.length);
+            } catch (_) { bookManifest = null; }
+          }
           for (const entry of entries) {
             const base = entry.name.split('/').pop();
+            if (bookManifest && (entry === manifestEntry || entry.name === bookPrefix + 'index.html')) continue;
             if (entry.bytes.length <= MAX_FILE_BYTES && !/\.zip$/i.test(base) &&
                 (isProbablyBinary(entry.bytes) || ASSET_EXT_RE.test(base))) {
               addHtmlAsset(entry.name, entry.bytes, false); // HTMLプレビュー・ZIP保存用に保持
@@ -7961,6 +9150,10 @@
             const tab = openTextAsTab(entry.name, entry.bytes, null);
             if (!firstOpenedId) firstOpenedId = tab.id;
             opened++;
+          }
+          if (bookManifest) {
+            const act = restoreBookFromManifest(bookPrefix, bookManifest);
+            if (act) firstOpenedId = act;
           }
         } else if (bytes.length <= MAX_FILE_BYTES && ASSET_EXT_RE.test(file.name)) {
           addHtmlAsset(file.name, bytes, false); // 画像など：HTMLプレビュー用に保持
@@ -8832,6 +10025,7 @@
       case 'lineNumbers': setLineNumbersVisible(!showLineNumbers); break;
       case 'wrap': toggleWordWrap(); break;
       case 'tableView': setTableView(!(tab && tab.viewMode === 'table')); break;
+      case 'macro': openMacroModal(); break;
       case 'htmlView': setHtmlView(!(tab && tab.viewMode === 'html')); break;
       case 'vertical': setVertical(!isVertical); break;
       case 'whitespace':

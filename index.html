@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json?v=20261220c" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261220c" />
+  <link rel="stylesheet" href="./style.css?v=20261221c" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -109,6 +109,7 @@
           <button type="button" class="menu-item" data-menu-action="wrap" id="menuWrap">文字列の折返し</button>
           <button type="button" class="menu-item" data-menu-action="tableView" id="menuTableView">表計算表示（CSV/TSV）</button>
           <button type="button" class="menu-item" data-menu-action="htmlView" id="menuHtmlView">HTMLプレビュー・ビジュアル編集（HTML/SVG）</button>
+          <button type="button" class="menu-item" data-menu-action="macro" id="menuMacro">マクロ（VBA風）…</button>
           <button type="button" class="menu-item" data-menu-action="vertical" id="menuVertical">縦書き</button>
           <button type="button" class="menu-item" data-menu-action="whitespace" id="menuWhitespace">空白・改行表示</button>
           <button type="button" class="menu-item" data-menu-action="pinLine" id="menuPinLine">現在の行を上部に固定</button>
@@ -119,10 +120,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-20c）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-21c）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-20c</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-21c</span>
     </nav>
 
     <!-- タブバー -->
@@ -189,12 +190,60 @@
         <button type="button" class="sheet-btn" id="sheetFilterBtn" data-sheet-action="filter" title="列ごとの部分一致絞り込み行">部分一致</button>
         <button type="button" class="sheet-btn" id="sheetFreezeBtn" data-sheet-action="freeze" title="選択セルの上と左を固定／解除">枠固定</button>
         <button type="button" class="sheet-btn" data-sheet-action="xlsx" title="表をxlsxファイルとして出力">xlsx出力</button>
+        <button type="button" class="sheet-btn sheet-macro-btn" data-sheet-action="macro" title="マクロ（VBA風）を書いて実行する（Alt+F11）">マクロ</button>
+        <button type="button" class="sheet-btn sheet-rec-btn" id="sheetRecBtn" data-sheet-action="record" title="表への操作をマクロとして記録する（相対参照も可）">● 記録</button>
         <span id="sheetInfo" class="sheet-info"></span>
       </div>
+      <div id="macroRecBar" class="macro-rec-bar hidden" role="status">
+        <span class="macro-rec-dot" aria-hidden="true">●</span>
+        <span>記録中「<b id="macroRecName"></b>」</span>
+        <span id="macroRecCount" class="macro-rec-count"></span>
+        <label class="macro-rec-rel" title="オン：実行時に選んでいるセルを起点に記録（Excelの「相対参照で記録」）"><input type="checkbox" id="macroRecRelative" />相対参照</label>
+        <button type="button" id="macroRecStop" class="sheet-btn macro-rec-stop">■ 停止</button>
+      </div>
+      <div id="sheetMacroBar" class="sheet-macro-bar hidden" aria-label="マクロのボタン"></div>
       <div id="sheetScroll" class="sheet-scroll" tabindex="0">
         <table id="sheetTable" class="sheet-table"></table>
       </div>
     </section>
+
+    <!-- マクロ（VBAエディタ相当）。表計算タブと同じフォルダの macros/・forms/ をブックとして扱う -->
+    <div id="macroModal" class="macro-modal hidden" role="dialog" aria-modal="true" aria-labelledby="macroTitle">
+      <div class="macro-dialog">
+        <div class="macro-head">
+          <strong id="macroTitle">マクロ</strong>
+          <span id="macroBookName" class="macro-book"></span>
+          <span class="macro-spacer"></span>
+          <button type="button" id="macroRecord" class="macro-btn" title="表への操作をマクロとして記録する">● 記録</button>
+          <button type="button" id="macroAddModule" class="macro-btn" title="モジュール（.js／.py）を追加">＋モジュール</button>
+          <button type="button" id="macroAddForm" class="macro-btn" title="フォーム（UserForm相当）を追加">＋フォーム</button>
+          <button type="button" id="macroExport" class="macro-btn" title="表・マクロ・フォームと単体で動く index.html をZIPに">ZIP書き出し</button>
+          <button type="button" id="macroClose" class="macro-btn macro-x" aria-label="閉じる" title="閉じる（Esc）">✕</button>
+        </div>
+        <div class="macro-body">
+          <nav id="macroSide" class="macro-side" aria-label="モジュールとフォーム"></nav>
+          <section class="macro-main">
+            <div class="macro-bar">
+              <select id="macroFnSel" title="実行するマクロ"></select>
+              <button type="button" id="macroRun" class="macro-btn primary" title="実行（F5）">▶ 実行</button>
+              <button type="button" id="macroAddButton" class="macro-btn" title="このマクロを表の上のボタンにする／外す">ボタン化</button>
+              <button type="button" id="macroOpenTab" class="macro-btn" title="このモジュールをタブで開く">タブで開く</button>
+              <button type="button" id="macroDelete" class="macro-btn" title="このモジュールを閉じる">削除</button>
+              <button type="button" id="macroHelp" class="macro-btn" title="使える命令の一覧">API</button>
+              <button type="button" id="macroAiCopy" class="macro-btn" title="AIにマクロを書いてもらうための指示（ルール・API・この表の中身）をコピー">AI用コピー</button>
+              <button type="button" id="macroAiImport" class="macro-btn" title="AIの回答を貼り付けて、コード（```js／```python／```html）を取り込む">AI回答を取込</button>
+            </div>
+            <div class="macro-code-wrap">
+              <pre id="macroGutter" class="macro-gutter" aria-hidden="true"></pre>
+              <textarea id="macroCode" class="macro-code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="マクロのコード"></textarea>
+            </div>
+            <div class="macro-out-head"><span>イミディエイト</span><span id="macroRunState" class="macro-run-state"></span><button type="button" id="macroClear" class="macro-btn small">消去</button></div>
+            <div id="macroOut" class="macro-out" aria-live="polite"></div>
+            <div class="macro-imm"><span>›</span><input id="macroImm" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="式や1行のコード（例: range('A1').value）→ Enter" /></div>
+          </section>
+        </div>
+      </div>
+    </div>
 
     <!-- HTMLプレビュー・ビジュアル編集（HTML/SVGタブ用。中身は htmled.html） -->
     <section id="htmlView" class="html-view hidden" aria-label="HTMLプレビュー・ビジュアル編集">
@@ -523,7 +572,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-20c</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-21c</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -533,6 +582,7 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261220c"></script>
+  <script src="./book-kit.js?v=20261221c"></script>
+  <script src="./app.js?v=20261221c"></script>
 </body>
 </html>

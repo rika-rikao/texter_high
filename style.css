@@ -1744,3 +1744,103 @@ body.sheet-longpress .sheet-scroll { touch-action: none; }
   background: var(--bg-primary); color: var(--text-primary); caret-color: transparent;
 }
 .sheet-key-sink.composing { opacity: 1; caret-color: auto; outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ==========================================
+   マクロ（VBAエディタ相当）
+   ========================================== */
+.macro-modal { position: fixed; inset: 0; z-index: 1500; background: rgba(0,0,0,.45);
+  display: flex; align-items: center; justify-content: center; padding: 16px; }
+.macro-modal.hidden { display: none; }
+.macro-dialog { width: min(1080px, 100%); height: min(720px, 100%); display: flex; flex-direction: column;
+  background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 12px; overflow: hidden; box-shadow: 0 18px 50px rgba(0,0,0,.4); }
+.macro-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border); background: var(--bg-secondary, var(--bg-primary)); }
+.macro-head strong { font-size: 15px; }
+.macro-book { font-size: 12px; color: var(--text-secondary, #999); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+.macro-spacer { flex: 1; }
+.macro-btn { border: 1px solid var(--border); background: var(--bg-tertiary, transparent); color: var(--text-primary);
+  border-radius: 7px; padding: 6px 10px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.macro-btn:disabled { opacity: .45; cursor: default; }
+.macro-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.macro-btn.small { padding: 2px 8px; font-size: 12px; }
+.macro-x { font-size: 16px; padding: 4px 10px; }
+.macro-body { flex: 1; display: flex; min-height: 0; }
+.macro-side { width: 200px; flex: none; overflow: auto; border-right: 1px solid var(--border); padding: 6px; }
+.macro-side-head { font-size: 11px; color: var(--text-secondary, #999); margin: 8px 4px 4px; }
+.macro-side-empty { font-size: 12px; color: var(--text-secondary, #999); padding: 2px 6px; }
+.macro-item { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 0; background: transparent;
+  color: var(--text-primary); padding: 6px 6px; border-radius: 6px; font-size: 13px; cursor: pointer; }
+.macro-item.on { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+.macro-lang { font-size: 10px; font-weight: 700; border-radius: 4px; padding: 1px 4px; background: #e8b931; color: #222; flex: none; }
+.macro-lang.py { background: #3c78d8; color: #fff; }
+.macro-form-row { display: flex; align-items: center; gap: 4px; padding: 4px 6px; font-size: 13px; }
+.macro-form-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.macro-mini { border: 1px solid var(--border); background: transparent; color: var(--text-primary);
+  border-radius: 6px; padding: 2px 7px; font-size: 12px; cursor: pointer; }
+.macro-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.macro-bar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; overflow-x: auto; flex: none;
+  border-bottom: 1px solid var(--border); }
+.macro-bar select { min-width: 140px; max-width: 260px; padding: 5px 6px; font-size: 13px; border-radius: 7px;
+  background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border); }
+.macro-code-wrap { flex: 1; min-height: 120px; display: flex; overflow: hidden; position: relative; }
+.macro-gutter { margin: 0; padding: 8px 6px 8px 4px; width: 3.2em; flex: none; text-align: right; overflow: hidden;
+  font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text-secondary, #888);
+  background: var(--bg-secondary, transparent); user-select: none; border-right: 1px solid var(--border); }
+.macro-code { flex: 1; resize: none; border: 0; outline: none; padding: 8px 10px; margin: 0; tab-size: 2;
+  font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg-primary); color: var(--text-primary);
+  white-space: pre; overflow: auto; }
+.macro-out-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--text-secondary, #999);
+  border-top: 1px solid var(--border); flex: none; }
+.macro-run-state { flex: 1; color: var(--accent); }
+.macro-out { height: 150px; flex: none; overflow: auto; padding: 4px 10px; font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--bg-secondary, transparent); white-space: pre-wrap; word-break: break-word; }
+.macro-line.error { color: #ff6b6b; }
+.macro-line.warn { color: #e0a43a; }
+.macro-line.ok { color: #4caf7a; }
+.macro-line.info, .macro-line.help { color: var(--text-secondary, #999); }
+.macro-line.result { color: var(--accent); }
+.macro-line.cmd { opacity: .8; }
+.macro-line.jump { text-decoration: underline; cursor: pointer; }
+.macro-imm { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-top: 1px solid var(--border); flex: none; }
+.macro-imm span { color: var(--accent); font-weight: 700; }
+.macro-imm input { flex: 1; padding: 6px 8px; font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border); border-radius: 6px; }
+body.macro-running .macro-btn.primary { opacity: .6; }
+/* 表の上のマクロボタン */
+.sheet-macro-bar { display: flex; gap: 6px; padding: 4px 8px; overflow-x: auto; flex: none;
+  border-bottom: 1px solid var(--border); }
+.sheet-macro-bar.hidden { display: none; }
+.sheet-macro-chip { flex: none; border: 1px solid var(--accent); color: var(--accent); background: transparent;
+  border-radius: 999px; padding: 4px 12px; font-size: 13px; cursor: pointer; }
+.sheet-macro-chip:active { background: var(--accent); color: #fff; }
+.sheet-macro-btn { border-color: var(--accent) !important; }
+/* スマホ：全画面、一覧は上に横並び */
+@media (max-width: 720px) {
+  .macro-modal { padding: 0; }
+  .macro-dialog { width: 100%; height: 100%; border-radius: 0; border: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .macro-book { max-width: 100%; order: 10; flex-basis: 100%; }
+  .macro-body { flex-direction: column; }
+  .macro-side { width: auto; display: flex; gap: 4px; align-items: center; overflow-x: auto; overflow-y: hidden;
+    border-right: 0; border-bottom: 1px solid var(--border); padding: 4px 6px; flex: none; }
+  .macro-side-head { margin: 0 2px 0 6px; white-space: nowrap; }
+  .macro-item { width: auto; flex: none; white-space: nowrap; }
+  .macro-form-row { flex: none; white-space: nowrap; }
+  .macro-code, .macro-gutter, .macro-imm input { font-size: 16px; } /* iOSで拡大されないように */
+  .macro-out { height: 22vh; min-height: 80px; }
+  .macro-code-wrap { min-height: 90px; }
+  .macro-head { gap: 4px; padding: 6px 8px; }
+  .macro-head .macro-btn { padding: 5px 8px; font-size: 12px; }
+  .macro-x { order: 3; }
+}
+/* マクロの記録中 */
+.macro-rec-bar { display: flex; align-items: center; gap: 10px; padding: 5px 10px; flex: none; flex-wrap: wrap;
+  background: color-mix(in srgb, #e5484d 16%, var(--bg-primary)); border-bottom: 1px solid #e5484d; font-size: 13px; }
+.macro-rec-bar.hidden { display: none; }
+.macro-rec-dot { color: #e5484d; animation: macroRecBlink 1.2s infinite; }
+@keyframes macroRecBlink { 50% { opacity: .25; } }
+.macro-rec-count { color: var(--text-secondary); }
+.macro-rec-rel { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.macro-rec-stop { margin-left: auto; border-color: #e5484d !important; color: #e5484d; }
+body.macro-recording .sheet-rec-btn { background: #e5484d; border-color: #e5484d; color: #fff; }

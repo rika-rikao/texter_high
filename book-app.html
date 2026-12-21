@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>__BOOK_TITLE__</title>
+<!-- CliPage で書き出したブック。このファイルだけで表・マクロ・フォームが動きます（Python は初回にネットから読み込み） -->
+<style>
+:root{--bg:#fff;--bg2:#f4f5f7;--line:#d9dce1;--text:#1f2328;--muted:#667085;--accent:#2f6fde;--sel:rgba(47,111,222,.14);
+  --safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);--safe-l:env(safe-area-inset-left,0px);--safe-r:env(safe-area-inset-right,0px)}
+@media (prefers-color-scheme:dark){:root{--bg:#1e1f24;--bg2:#26282e;--line:#3a3d45;--text:#e6e7ea;--muted:#9aa0aa;--accent:#7aa7ff;--sel:rgba(122,167,255,.18)}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif}
+body{display:flex;flex-direction:column;height:100dvh}
+header{display:flex;align-items:center;gap:8px;padding:calc(8px + var(--safe-t)) calc(10px + var(--safe-r)) 8px calc(10px + var(--safe-l));border-bottom:1px solid var(--line);background:var(--bg2);flex-wrap:wrap}
+header h1{font-size:15px;margin:0 8px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
+button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.spacer{flex:1}
+#tabs{display:flex;gap:4px;overflow-x:auto;padding:6px calc(10px + var(--safe-r)) 0 calc(10px + var(--safe-l));border-bottom:1px solid var(--line);flex:none}
+#tabs button{border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:0;white-space:nowrap}
+#tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+#bar{display:flex;gap:6px;overflow-x:auto;padding:6px calc(10px + var(--safe-r)) 6px calc(10px + var(--safe-l));flex:none;border-bottom:1px solid var(--line)}
+#bar:empty{display:none}
+#bar button{border-color:var(--accent);color:var(--accent);border-radius:999px;white-space:nowrap}
+#fbar{display:flex;gap:6px;align-items:center;padding:4px calc(10px + var(--safe-r)) 4px calc(10px + var(--safe-l));border-bottom:1px solid var(--line);flex:none}
+#ref{min-width:52px;font-weight:600;color:var(--muted);font-size:13px}
+#fx{flex:1;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:14px ui-monospace,Menlo,Consolas,monospace}
+#grid{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;outline:none}
+table{border-collapse:separate;border-spacing:0;font-size:13.5px}
+th,td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 8px;min-width:88px;max-width:280px;height:32px;white-space:pre-wrap;word-break:break-word;vertical-align:top;user-select:none;-webkit-user-select:none}
+thead th{position:sticky;top:0;background:var(--bg2);z-index:2;color:var(--muted);font-weight:600;text-align:center;min-width:88px}
+tbody th{position:sticky;left:0;background:var(--bg2);z-index:1;color:var(--muted);font-weight:600;min-width:40px;text-align:right}
+thead th:first-child{left:0;z-index:3;min-width:40px}
+td.num{text-align:right}
+td.sel{outline:2px solid var(--accent);outline-offset:-2px;background:var(--sel)}
+td input{width:100%;border:0;outline:none;background:transparent;color:inherit;font:inherit;padding:0}
+#log{flex:none;max-height:30vh;overflow:auto;border-top:1px solid var(--line);background:var(--bg2);font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:4px 10px calc(4px + var(--safe-b));white-space:pre-wrap;display:none}
+#log.on{display:block}
+#log .error{color:#e5484d}#log .ok{color:#30a46c}#log .info{color:var(--muted)}#log .result{color:var(--accent)}
+#menu{position:fixed;z-index:100;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);padding:6px;min-width:220px;max-height:60vh;overflow:auto;display:none}
+#menu.on{display:block}
+#menu button{display:block;width:100%;text-align:left;border:0;padding:8px 10px}
+#menu .h{font-size:11px;color:var(--muted);padding:6px 10px 2px}
+#toast{position:fixed;left:50%;bottom:calc(20px + var(--safe-b));transform:translateX(-50%);background:rgba(20,20,20,.88);color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:200;max-width:90vw}
+#toast.on{opacity:1}
+@media (max-width:640px){th,td{min-width:72px}#fx,td input{font-size:16px}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">__BOOK_TITLE__</h1>
+  <span class="spacer"></span>
+  <button type="button" id="macroBtn" class="primary">▶ マクロ</button>
+  <button type="button" id="logBtn">ログ</button>
+  <button type="button" id="saveBtn" title="変更を含めてZIPで保存">ZIP保存</button>
+  <button type="button" id="csvBtn" title="表示中の表をCSVで保存">CSV</button>
+</header>
+<div id="tabs"></div>
+<div id="bar"></div>
+<div id="fbar"><span id="ref">A1</span><input id="fx" autocomplete="off" spellcheck="false" placeholder="セルの値（= で関数）"></div>
+<div id="grid" tabindex="0"><table id="tbl"></table></div>
+<div id="log"></div>
+<div id="menu" role="menu"></div>
+<div id="toast"></div>
+
+<script type="application/json" id="bookData">/*__BOOK_DATA__*/{}</script>
+<script type="text/plain" id="engineSrc">/*__ENGINE__*/</script>
+<script type="text/plain" id="runtimeSrc">/*__RUNTIME__*/</script>
+<script>/*__KIT__*/</script>
+<script>
+(function () {
+  'use strict';
+  // 保存時に自分自身を作り直すため、描画前のページを控えておく
+  const PAGE_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+  const $ = (id) => document.getElementById(id);
+  const data = JSON.parse($('bookData').textContent);
+  const engineSrc = $('engineSrc').textContent;
+  const runtimeSrc = $('runtimeSrc').textContent;
+  const files = data.files || {};
+  const E = new Function(engineSrc + '\n;return {setSheet:function(s){sheet=s;},setTabs:function(t){tabs=t;},' +
+    'display:sheetDisplayValue,isFormula:isSheetFormulaText,parse:parseDelimited,serialize:serializeDelimited,colName:colName};')();
+
+  const sheets = (data.sheets || []).map((s, i) => {
+    const parsed = E.parse(files[s.path] || '', s.delim || ',');
+    return { id: 's' + i, name: s.name, path: s.path, delim: s.delim || ',', buttons: s.buttons || [],
+      rows: parsed.rows.length ? parsed.rows : [['']], trailing: parsed.trailingNewline };
+  });
+  let cur = Math.max(0, sheets.findIndex((s) => s.name === data.active));
+  let selR = 0, selC = 0, editing = null, trusted = false, running = false;
+
+  function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2400); }
+  function log(level, text) {
+    const d = document.createElement('div'); d.className = level; d.textContent = text;
+    $('log').appendChild(d); $('log').scrollTop = 1e9;
+    if (level === 'error') $('log').classList.add('on');
+  }
+  function S() { return sheets[cur]; }
+  function bindEngine(s) {
+    E.setTabs(sheets.map((x) => ({ id: x.id, title: x.name, fileName: x.path, rows: x.rows })));
+    E.setSheet({ tabId: s.id, rows: s.rows, cols: width(s), delim: s.delim, selR: 0, selC: 0 });
+  }
+  function width(s) { return Math.max(1, ...s.rows.map((r) => r.length)); }
+  function raw(s, r, c) { return (s.rows[r] && s.rows[r][c] != null) ? String(s.rows[r][c]) : ''; }
+  function shown(s, r, c) { const v = raw(s, r, c); if (!E.isFormula(v)) return v; bindEngine(s); return String(E.display(r, c)); }
+  function esc(t) { return t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]); }
+
+  function renderTabs() {
+    $('tabs').innerHTML = '';
+    sheets.forEach((s, i) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = s.name;
+      if (i === cur) b.className = 'on';
+      b.onclick = () => { commitEdit(); cur = i; selR = selC = 0; render(); };
+      $('tabs').appendChild(b);
+    });
+    $('bar').innerHTML = '';
+    S().buttons.forEach((bt) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = '▶ ' + bt.label;
+      b.onclick = () => runMacro({ module: bt.module, fn: bt.fn });
+      $('bar').appendChild(b);
+    });
+  }
+  function render() {
+    renderTabs();
+    const s = S();
+    const rows = Math.max(s.rows.length + 5, 20), cols = Math.max(width(s) + 2, 8);
+    let h = '<thead><tr><th></th>';
+    for (let c = 0; c < cols; c++) h += '<th>' + E.colName(c) + '</th>';
+    h += '</tr></thead><tbody>';
+    for (let r = 0; r < rows; r++) {
+      h += '<tr><th>' + (r + 1) + '</th>';
+      for (let c = 0; c < cols; c++) {
+        const t = shown(s, r, c);
+        const num = t !== '' && Number.isFinite(Number(t.replace(/,/g, '')));
+        h += '<td data-r="' + r + '" data-c="' + c + '" class="' + (num ? 'num' : '') + (r === selR && c === selC ? ' sel' : '') + '">' + esc(t) + '</td>';
+      }
+      h += '</tr>';
+    }
+    $('tbl').innerHTML = h + '</tbody>';
+    syncFx();
+  }
+  function syncFx() {
+    $('ref').textContent = E.colName(selC) + (selR + 1);
+    if (document.activeElement !== $('fx')) $('fx').value = raw(S(), selR, selC);
+  }
+  function cellEl(r, c) { return $('tbl').querySelector('td[data-r="' + r + '"][data-c="' + c + '"]'); }
+  function select(r, c) {
+    r = Math.max(0, r); c = Math.max(0, c);
+    const old = cellEl(selR, selC); if (old) old.classList.remove('sel');
+    selR = r; selC = c;
+    let el = cellEl(r, c);
+    if (!el) { render(); el = cellEl(r, c); }
+    if (el) { el.classList.add('sel'); el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+    syncFx();
+  }
+  function setCell(r, c, v) {
+    const s = S();
+    while (s.rows.length <= r) s.rows.push([]);
+    const w = Math.max(width(s), c + 1);
+    s.rows.forEach((row) => { while (row.length < w) row.push(''); });
+    s.rows[r][c] = v;
+  }
+  function startEdit(initial) {
+    const el = cellEl(selR, selC); if (!el) return;
+    editing = { r: selR, c: selC };
+    const inp = document.createElement('input');
+    inp.value = initial != null ? initial : raw(S(), selR, selC);
+    el.textContent = ''; el.appendChild(inp); inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+    inp.onkeydown = (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter') { e.preventDefault(); commitEdit(); select(selR + 1, selC); $('grid').focus(); }
+      else if (e.key === 'Tab') { e.preventDefault(); commitEdit(); select(selR, selC + 1); $('grid').focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); editing = null; render(); $('grid').focus(); }
+    };
+    inp.onblur = () => commitEdit();
+  }
+  function commitEdit() {
+    if (!editing) return;
+    const el = cellEl(editing.r, editing.c);
+    const inp = el && el.querySelector('input');
+    const ed = editing; editing = null;
+    if (inp) setCell(ed.r, ed.c, inp.value);
+    render();
+  }
+  $('tbl').addEventListener('click', (e) => {
+    const td = e.target.closest('td'); if (!td || td.querySelector('input')) return;
+    const r = +td.dataset.r, c = +td.dataset.c;
+    if (r === selR && c === selC) startEdit(); else { commitEdit(); select(r, c); $('grid').focus({ preventScroll: true }); }
+  });
+  $('grid').addEventListener('keydown', (e) => {
+    if (editing || e.target !== $('grid')) return;
+    const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+    if (mv) { e.preventDefault(); select(selR + mv[0], selC + mv[1]); }
+    else if (e.key === 'Enter') { e.preventDefault(); select(selR + (e.shiftKey ? -1 : 1), selC); }
+    else if (e.key === 'Tab') { e.preventDefault(); select(selR, selC + (e.shiftKey ? -1 : 1)); }
+    else if (e.key === 'F2') { e.preventDefault(); startEdit(); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); setCell(selR, selC, ''); render(); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); startEdit(e.key); }
+  });
+  $('fx').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); setCell(selR, selC, $('fx').value); $('fx').blur(); render(); select(selR + 1, selC); $('grid').focus(); }
+    else if (e.key === 'Escape') { $('fx').value = raw(S(), selR, selC); $('fx').blur(); }
+  });
+
+  // ---------- マクロ ----------
+  function modules() {
+    return (data.macros || []).map((m) => ({ name: m.path, lang: m.lang || BookKit.langOf(m.path), code: files[m.path] || '' }));
+  }
+  async function confirmTrust() {
+    if (trusted || !(data.macros || []).length) return true;
+    trusted = await BookKit.dialog({ kind: 'confirmBox', title: 'マクロの有効化',
+      text: 'このブックにはマクロが含まれています。作成者を信頼できる場合だけ実行してください。\nマクロを有効にしますか？' });
+    return trusted;
+  }
+  function applyState(st) {
+    if (!st) return;
+    (st.sheets || []).forEach((x) => {
+      let s = sheets.find((q) => q.id === x.id);
+      if (!s && x.added) {
+        s = { id: x.id, name: x.name, path: 'sheets/' + x.name + '.csv', delim: ',', buttons: [], rows: [['']], trailing: false };
+        sheets.push(s);
+      }
+      if (s) s.rows = x.rows.map((r) => r.map((v) => (v == null ? '' : String(v))));
+    });
+    if (st.activate) { const i = sheets.findIndex((q) => q.id === st.activate); if (i >= 0) cur = i; }
+    if (st.select) { selR = st.select.r1; selC = st.select.c1; }
+    if (st.showForms) st.showForms.forEach((f) => pendingForms.push(f));
+    if (st.form) lastForm = st.form;
+    render();
+  }
+  let pendingForms = [], lastForm = null;
+  async function runMacro(entry, form) {
+    if (running) { toast('実行中です'); return { ok: false }; }
+    commitEdit();
+    if (!(await confirmTrust())) return { ok: false };
+    running = true; lastForm = null; pendingForms = [];
+    log('info', '▶ ' + (entry.fn || entry.code || ''));
+    const t0 = performance.now();
+    const res = await BookKit.runMacro({
+      workerSource: runtimeSrc, engineSrc,
+      book: { sheets: sheets.map((s) => ({ id: s.id, name: s.name, fileName: s.path, delim: s.delim, rows: s.rows.map((r) => r.slice()) })),
+        activeId: S().id, selection: { sheetId: S().id, r1: selR, c1: selC, r2: selR, c2: selC } },
+      modules: modules(), entry, form: form || null, timeoutMs: 15000,
+      onLog: (lv, t) => log(lv, t), onStatus: (t) => { log('info', t); toast(t); },
+      onState: (st) => applyState(st)
+    });
+    running = false;
+    if (res.ok) log('ok', '✓ 終了（' + Math.round(performance.now() - t0) + 'ms）');
+    else { log('error', '✕ ' + res.error + (res.loc && res.loc.line ? '（' + res.loc.module + ' ' + res.loc.line + '行目）' : '')); toast('エラー: ' + res.error); }
+    pendingForms.splice(0).forEach((f) => openForm(f.name, f.values));
+    return Object.assign(res, { form: lastForm });
+  }
+  function moduleOf(fn) {
+    return (data.macros || []).find((m) => BookKit.functionsIn(files[m.path] || '', m.lang || BookKit.langOf(m.path)).includes(fn));
+  }
+  function openForm(name, values) {
+    const f = (data.forms || []).find((x) => x.path.split('/').pop().replace(/\.html?$/i, '') === String(name));
+    if (!f) { log('error', 'フォームが見つかりません: ' + name); return; }
+    const dir = f.path.slice(0, f.path.lastIndexOf('/') + 1);
+    const cellOf = (ref) => {
+      const p = BookKit.parseCellRef(ref);
+      if (!p) throw new Error('セル番地を読めません: ' + ref);
+      const s = p.sheet ? sheets.find((x) => x.name === p.sheet) : S();
+      if (!s) throw new Error('シートがありません: ' + p.sheet);
+      return { s, r: p.r, c: p.c };
+    };
+    BookKit.openForm({
+      title: String(name), html: files[f.path], values: values || null,
+      readCells: (refs) => {
+        const out = {};
+        refs.forEach((ref) => { try { const x = cellOf(ref); out[ref] = shown(x.s, x.r, x.c); } catch (_) { out[ref] = '#REF!'; } });
+        return out;
+      },
+      writeCell: (ref, value) => {
+        const x = cellOf(ref);
+        while (x.s.rows.length <= x.r) x.s.rows.push([]);
+        const w = Math.max(width(x.s), x.c + 1);
+        x.s.rows.forEach((row) => { while (row.length < w) row.push(''); });
+        x.s.rows[x.r][x.c] = value;
+        render();
+      },
+      resolveText: (href) => {
+        const out = []; (dir + href).split('/').forEach((p) => { if (p === '..') out.pop(); else if (p && p !== '.') out.push(p); });
+        const t = files[out.join('/')]; return t == null ? null : t;
+      },
+      onMacro: async (fn, vals) => {
+        const m = moduleOf(fn); if (!m) return { error: 'マクロが見つかりません: ' + fn };
+        const r = await runMacro({ module: m.path, fn }, { name: String(name), values: vals });
+        return { set: r.form ? r.form.set : null, close: !!(r.form && r.form.close), error: r.ok ? null : r.error };
+      }
+    });
+  }
+  function openMenu() {
+    const m = $('menu'); m.innerHTML = '';
+    const head = (t) => { const d = document.createElement('div'); d.className = 'h'; d.textContent = t; m.appendChild(d); };
+    head('マクロ');
+    let any = false;
+    (data.macros || []).forEach((mod) => {
+      BookKit.functionsIn(files[mod.path] || '', mod.lang || BookKit.langOf(mod.path)).forEach((fn) => {
+        any = true;
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = '▶ ' + fn;
+        b.title = mod.path; b.onclick = () => { m.classList.remove('on'); runMacro({ module: mod.path, fn }); };
+        m.appendChild(b);
+      });
+    });
+    if (!any) { const d = document.createElement('div'); d.className = 'h'; d.textContent = '（なし）'; m.appendChild(d); }
+    if ((data.forms || []).length) {
+      head('フォーム');
+      data.forms.forEach((f) => {
+        const nm = f.path.split('/').pop().replace(/\.html?$/i, '');
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = '□ ' + nm;
+        b.onclick = () => { m.classList.remove('on'); openForm(nm); };
+        m.appendChild(b);
+      });
+    }
+    const r = $('macroBtn').getBoundingClientRect();
+    m.style.top = (r.bottom + 6) + 'px';
+    m.style.left = Math.max(8, Math.min(r.left, innerWidth - 240)) + 'px';
+    m.classList.add('on');
+  }
+  $('macroBtn').onclick = (e) => { e.stopPropagation(); $('menu').classList.contains('on') ? $('menu').classList.remove('on') : openMenu(); };
+  document.addEventListener('click', (e) => { if (!e.target.closest('#menu')) $('menu').classList.remove('on'); });
+  $('logBtn').onclick = () => $('log').classList.toggle('on');
+
+  // ---------- 保存 ----------
+  function sheetText(s) { return E.serialize(s.rows, s.delim, s.trailing); }
+  $('csvBtn').onclick = () => {
+    commitEdit();
+    BookKit.download(new Blob(['\ufeff' + sheetText(S())], { type: 'text/csv' }), S().name + '.csv');
+  };
+  $('saveBtn').onclick = async () => {
+    commitEdit();
+    const nf = Object.assign({}, files);
+    sheets.forEach((s) => { nf[s.path] = sheetText(s); });
+    const nd = Object.assign({}, data, {
+      sheets: sheets.map((s) => ({ name: s.name, path: s.path, delim: s.delim, buttons: s.buttons })),
+      active: S().name, files: nf
+    });
+    const json = JSON.stringify(nd).replace(/</g, '\\u003c');
+    const html = PAGE_HTML.replace(/(<script type="application\/json" id="bookData">)[\s\S]*?(<\/script>)/, (m, a, b) => a + json + b);
+    const pick = (list) => (list || []).map((x) => ({ path: x.path, text: nf[x.path] || '' }));
+    const others = Object.keys(nf).filter((p) => /\.css$/i.test(p)).map((p) => ({ path: p, text: nf[p] }));
+    const zipFiles = BookKit.bookFiles({
+      title: data.title, active: nd.active,
+      sheets: sheets.map((s) => ({ name: s.name, path: s.path, delim: s.delim, text: nf[s.path], buttons: s.buttons })),
+      macros: pick(data.macros), forms: pick(data.forms), others
+    }, html);
+    BookKit.download(await BookKit.zip(zipFiles), (data.title || 'book') + '.zip');
+    toast('ZIPで保存しました');
+  };
+
+  render();
+  $('grid').focus({ preventScroll: true });
+  window.__book = { sheets, runMacro, openForm }; // 動作確認用
+})();
+</script>
+</body>
+</html>
