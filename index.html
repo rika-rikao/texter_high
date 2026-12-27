@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json?v=20261220c" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261222b" />
+  <link rel="stylesheet" href="./style.css?v=20261227e" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -120,15 +120,17 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-22b）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-27e）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-22b</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-27e</span>
     </nav>
 
     <!-- タブバー -->
     <header id="tabBarWrapper" class="tab-bar-wrapper">
+      <button type="button" id="tabScrollLeft" class="tab-scroll-btn" aria-label="左のタブへ">‹</button>
       <div id="tabBar" class="tab-bar" role="tablist"></div>
+      <button type="button" id="tabScrollRight" class="tab-scroll-btn" aria-label="右のタブへ">›</button>
       <button id="btnNewTab" class="icon-btn tab-add-btn" title="新しいタブ">＋</button>
     </header>
 
@@ -172,6 +174,11 @@
         <button type="button" id="sheetNewlineBtn" class="sheet-btn sheet-newline-btn" title="セル内に改行を入れる">↵改行</button>
         <button type="button" class="sheet-btn sheet-text-btn" data-sheet-action="textView">テキスト表示</button>
       </div>
+      <!-- 関数入力ガイド（関数の編集中だけ、下のツールバーと入れ替わる） -->
+      <div id="sheetFnHint" class="sheet-fn-hint" aria-label="関数の入力ガイド">
+        <div id="sheetFnSig" class="sheet-fn-sig" aria-live="polite"></div>
+        <div id="sheetFnChips" class="sheet-fn-chips"></div>
+      </div>
       <div class="sheet-toolbar">
         <button type="button" class="sheet-btn" data-sheet-action="addRow">行＋</button>
         <button type="button" class="sheet-btn" data-sheet-action="delRow">行−</button>
@@ -187,7 +194,7 @@
         <button type="button" class="sheet-btn" data-sheet-action="rowTall" title="選択行を高く">高＋</button>
         <button type="button" class="sheet-btn sheet-ux-btn" id="sheetUxBtn" data-sheet-action="uxMode">操作:自動</button>
         <button type="button" class="sheet-btn" id="sheetRangeBtn" data-sheet-action="rangeMode" title="ドラッグでセル範囲を選択">範囲選択</button>
-        <button type="button" class="sheet-btn" id="sheetSegFilterBtn" data-sheet-action="segFilter" title="選択範囲を見出しにして▼／▶を付ける（同じ範囲でもう一度押すと解除）">フィルター</button>
+        <button type="button" class="sheet-btn" id="sheetSegFilterBtn" data-sheet-action="segFilter" title="1列だけ選択：その列の全行に▶（右方向を絞る）／見出し行・見出しセルを選択：▼（下方向を絞る）。もう一度押すと解除">フィルター</button>
         <button type="button" class="sheet-btn" id="sheetFilterBtn" data-sheet-action="filter" title="列ごとの部分一致絞り込み行">部分一致</button>
         <button type="button" class="sheet-btn" id="sheetFreezeBtn" data-sheet-action="freeze" title="選択セルの上と左を固定／解除">枠固定</button>
         <button type="button" class="sheet-btn" data-sheet-action="xlsx" title="表をxlsxファイルとして出力">xlsx出力</button>
@@ -259,6 +266,7 @@
 
     <main class="editor-wrapper" id="editorWrapper">
       <div id="lineGutter" class="line-gutter" aria-hidden="true"><div id="lineGutterInner" class="line-gutter-inner"></div></div>
+      <button type="button" id="liteBar" class="lite-bar hidden" title="タップで説明"><span></span><b>?</b></button>
       <div class="editor-surface">
         <pre id="editorHighlight" class="editor-layer editor-highlight" aria-hidden="true"></pre>
         <textarea
@@ -573,7 +581,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-22b</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-27e</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -583,7 +591,7 @@
     </div>
   </div>
 
-  <script src="./book-kit.js?v=20261222b"></script>
-  <script src="./app.js?v=20261222b"></script>
+  <script src="./book-kit.js?v=20261227e"></script>
+  <script src="./app.js?v=20261227e"></script>
 </body>
 </html>

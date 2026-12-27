@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-22b';
+  const APP_VERSION = '2026-12-27e';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -233,7 +233,7 @@
       const tx = db.transaction('state', 'readonly');
       const store = tx.objectStore('state');
 
-      const [data, metaData] = await Promise.all([
+      const [data, metaData, history] = await Promise.all([
         new Promise((res) => {
           const req = store.get('workspace');
           req.onsuccess = () => res(req.result ? req.result.value : null);
@@ -241,6 +241,11 @@
         }),
         new Promise((res) => {
           const req = store.get('mozcMeta');
+          req.onsuccess = () => res(req.result ? req.result.value : null);
+          req.onerror = () => res(null);
+        }),
+        new Promise((res) => {
+          const req = store.get('history');
           req.onsuccess = () => res(req.result ? req.result.value : null);
           req.onerror = () => res(null);
         })
@@ -252,6 +257,7 @@
 
       if (data && Array.isArray(data.tabs) && data.tabs.length > 0) {
         tabs = data.tabs.map(normalizeTab);
+        unpackHistory(history, data);
         activeTabId = data.activeTabId || tabs[0].id;
         tabCounter = data.tabCounter || tabs.length + 1;
         return;
@@ -288,10 +294,11 @@
       activeTab.scrollLeftOffset = isVertical ? verticalOffset() : (activeTab.scrollLeftOffset || 0);
     }
 
+    // 履歴は別の記録（history）へ。旧版で開いても本文は無事で、履歴が空になるだけにするため
     const payload = {
       key: 'workspace',
       value: {
-        tabs,
+        tabs: tabs.map((tab) => ({ ...tab, undoStack: [], redoStack: [] })),
         activeTabId,
         tabCounter,
         updatedAt: Date.now()
@@ -302,12 +309,16 @@
       try {
         const tx = db.transaction('state', 'readwrite');
         tx.objectStore('state').put(payload);
+        tx.objectStore('state').put({ key: 'history', value: packHistory(payload.value.updatedAt) });
       } catch (e) {
         console.warn('IndexedDB save failed:', e);
       }
     }
+    // 予備の保存先（容量は約500万文字まで）。入りきらない量なら作らない
     try {
-      localStorage.setItem('jota_pwa_workspace', JSON.stringify(payload.value));
+      if (tabs.reduce((n, t) => n + (t.content || '').length, 0) < 2500000) {
+        localStorage.setItem('jota_pwa_workspace', JSON.stringify(payload.value));
+      }
     } catch (e) {}
     if (!applyingRemoteWorkspace) {
       workspaceUpdatedAt = payload.value.updatedAt;
@@ -321,7 +332,7 @@
 
   function scheduleSave() {
     if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveWorkspaceImmediate, 300);
+    saveTimer = setTimeout(saveWorkspaceImmediate, liteMode ? 1500 : 300);
   }
   // ==========================================
   // Google同期：作業状態を appDataFolder（隠し専用フォルダ）へ、
@@ -1088,10 +1099,227 @@
   function syncHighlightScroll() {
     editorHighlight.scrollTop = editor.scrollTop;
     editorHighlight.scrollLeft = editor.scrollLeft;
+    colorVisibleChunks();
     if (lineGutterInner) {
+      renderGutterWindow();
       lineGutterInner.style.transform = `translateY(${-editor.scrollTop}px)`;
     }
   }
+
+  // ---------- 軽量モード（大きいファイル用） ----------
+  // 色付け層と行番号をやめ、入力欄の文字を直接見せる。本文の写しを重ねない分、メモリと処理が減る。
+  const LITE_CHARS = 700000;       // 日本語で約2MB
+  const LITE_LINE_CHARS = 200000;  // 改行のない極端に長い行（色付けが固まる）
+  const LITE_KEY = 'clipage_heavy_opening';
+  let liteMode = false;
+  let liteTabId = null;
+  function needsLite(text, already) {
+    const k = already ? 0.9 : 1; // 境目の編集で行き来しないように、戻るのは少し減ってから
+    if (text.length >= LITE_CHARS * k) return true;
+    const limit = LITE_LINE_CHARS * k;
+    if (text.length < limit) return false;
+    let from = 0;
+    while (from < text.length) {
+      let to = text.indexOf('\n', from);
+      if (to < 0) to = text.length;
+      if (to - from >= limit) return true;
+      from = to + 1;
+    }
+    return false;
+  }
+  function setLiteMode(on, text) {
+    const bar = document.getElementById('liteBar');
+    if (on) {
+      const label = `⚡ 軽量モード（約${Math.round(text.length / 10000).toLocaleString()}万文字）：色付け・行番号などを停止中`;
+      if (bar.firstElementChild.textContent !== label) bar.firstElementChild.textContent = label;
+    }
+    if (on === liteMode) return;
+    liteMode = on;
+    document.body.classList.toggle('lite-mode', on);
+    bar.classList.toggle('hidden', !on);
+    document.body.classList.toggle('manuscript-mode', isManuscript && !on);
+    if (on) {
+      // 本文の写しを残さない
+      editorHighlight.textContent = '';
+      hlChunks = [];
+      hl = { text: null, brackets: new Map(), active: new Set(), search: null, locked: null, ws: hl.ws };
+      if (lineGutterInner) lineGutterInner.innerHTML = '';
+      lineOffsets = [];
+      gutterWindow = null;
+      gutterCache = { text: null, width: 0, wrap: null };
+      document.getElementById('manuscriptView').innerHTML = '';
+    }
+  }
+  document.getElementById('liteBar').addEventListener('click', () => BookKit.dialog({
+    kind: 'msgBox', title: '軽量モード',
+    text: `大きいファイル（約${LITE_CHARS / 10000}万文字以上）や、改行のない極端に長い行があるファイルでは、固まるのを防ぐため自動で切り替わります。\n\n` +
+      '止まるもの：かっこの色分け、行番号、検索の一斉色付け（次へ・前へは使えます）、空白の表示、原稿用紙\n' +
+      '使えるもの：編集、元に戻す、検索・置換、保存、縦書き\n\nファイルを分けて小さくすると、通常の表示に戻ります。'
+  }));
+  // 大きいファイルを表示する前に印を付け、落ち着いたら消す。印が残っていれば、前回は途中で落ちている
+  let heavyTimer = null;
+  function clearHeavyMark() {
+    clearTimeout(heavyTimer);
+    try { localStorage.removeItem(LITE_KEY); } catch (_) {}
+  }
+  function markHeavyOpening(name, size) {
+    try { localStorage.setItem(LITE_KEY, JSON.stringify({ name, size })); } catch (_) {}
+    clearTimeout(heavyTimer);
+    heavyTimer = setTimeout(() => requestAnimationFrame(() => setTimeout(clearHeavyMark, 1500)), 2500);
+  }
+  window.addEventListener('pagehide', clearHeavyMark); // 自分で閉じた・再読み込みした場合は落ちたと見なさない
+  function takeHeavyCrash() {
+    try {
+      const v = localStorage.getItem(LITE_KEY);
+      localStorage.removeItem(LITE_KEY);
+      return v ? JSON.parse(v) : null;
+    } catch (_) { return null; }
+  }
+
+  // ---------- 表示層（色付け） ----------
+  // 画面の文字はすべてこの層が描いている（入力欄の文字は透明）。位置がずれないよう文字は全文を置き、
+  // 約100行ごとのかたまりに分けて、画面の近くにあるかたまりだけ色（かっこ・検索・選択）を付ける。
+  const HL_CHUNK_LINES = 100;
+  let hlChunks = []; // { text, last, el, html }  html=null は色なし
+  let hl = { text: null, brackets: new Map(), active: new Set(), search: null, locked: null, ws: false };
+  const HL_WS = { ' ': '·', '\u3000': '□', '\t': '→ ', '\n': '↵\n' };
+  function plainChunkText(ck) {
+    const t = hl.ws ? ck.text.replace(/[ \u3000\t\n]/g, (c) => HL_WS[c]) : ck.text;
+    return ck.last ? t + '\u200b' : t;
+  }
+  function splitChunkTexts(text) {
+    const out = [];
+    let start = 0, lines = 0, i = -1;
+    while ((i = text.indexOf('\n', i + 1)) >= 0) {
+      if (++lines >= HL_CHUNK_LINES) { out.push(text.slice(start, i + 1)); start = i + 1; lines = 0; }
+    }
+    if (start < text.length || !out.length) out.push(text.slice(start));
+    return out;
+  }
+  // 変わったかたまりだけ差し替える。最後以外のかたまりは必ず改行で終わる
+  function updateHighlightChunks(text, forceAll) {
+    let head = 0, off = 0, tail = 0, end = text.length;
+    if (!forceAll) {
+      while (head < hlChunks.length) {
+        const t = hlChunks[head].text;
+        if (!t.endsWith('\n') || !text.startsWith(t, off)) break;
+        off += t.length;
+        head++;
+      }
+      while (tail < hlChunks.length - head) {
+        const t = hlChunks[hlChunks.length - 1 - tail].text;
+        if (end - t.length < off || !text.startsWith(t, end - t.length)) break;
+        end -= t.length;
+        tail++;
+      }
+      // 間の部分が改行で終わらない（行がつながった）ときは、後ろのかたまりも作り直す
+      while (tail > 0 && end > off && text[end - 1] !== '\n') {
+        end += hlChunks[hlChunks.length - tail].text.length;
+        tail--;
+      }
+    }
+    const oldMid = hlChunks.slice(head, hlChunks.length - tail);
+    let mid = off < end ? splitChunkTexts(text.slice(off, end)) : [];
+    if (!head && !tail && !mid.length) mid = [''];
+    const before = tail ? hlChunks[hlChunks.length - tail].el : null;
+    oldMid.forEach((ck) => ck.el.remove());
+    const frag = document.createDocumentFragment();
+    const fresh = mid.map((t) => {
+      const el = document.createElement('div');
+      frag.appendChild(el);
+      // slice のままだと編集前の全文を抱え続けるので、独立した文字列にする
+      return { text: (' ' + t).slice(1), last: false, el, html: undefined };
+    });
+    editorHighlight.insertBefore(frag, before);
+    hlChunks.splice(head, oldMid.length, ...fresh);
+    hlChunks.forEach((ck, i) => {
+      const last = i === hlChunks.length - 1;
+      if (ck.last !== last || ck.html === undefined) {
+        ck.last = last;
+        ck.sizeKey = null;
+        ck.html = null;
+        ck.el.textContent = plainChunkText(ck);
+      }
+    });
+  }
+  function chunkHtml(ck, from) {
+    const { text, brackets, active, search, locked, ws } = hl;
+    const out = [];
+    let inSearchHit = false;
+    let inLockedSelection = false;
+    const to = from + ck.text.length;
+    for (let i = from; i < to; i++) {
+      const selected = !!locked && i >= locked.start && i < locked.end;
+      if (selected && !inLockedSelection) {
+        if (inSearchHit) { out.push('</span>'); inSearchHit = false; }
+        out.push('<span class="hl-locked-selection">');
+        inLockedSelection = true;
+      } else if (!selected && inLockedSelection) {
+        if (inSearchHit) { out.push('</span>'); inSearchHit = false; }
+        out.push('</span>');
+        inLockedSelection = false;
+      }
+      const hit = search ? search[i] === 1 : false;
+      if (hit && !inSearchHit) {
+        out.push('<span class="hl-search">');
+        inSearchHit = true;
+      } else if (!hit && inSearchHit) {
+        out.push('</span>');
+        inSearchHit = false;
+      }
+      const ch = text[i];
+      if (ws && HL_WS[ch]) {
+        out.push(ch === '\n' ? '<span class="hl-ws">↵</span>\n' : `<span class="hl-ws">${HL_WS[ch]}</span>`);
+        continue;
+      }
+      const info = brackets.get(i);
+      if (info) {
+        const cls = info.matchIndex === -1 ? 'brk-unmatched' : 'brk-' + (info.depth % 6) + (active.has(i) ? ' brk-match' : '');
+        out.push(`<span class="${cls}">${escapeHtmlChar(ch)}</span>`);
+      } else {
+        out.push(escapeHtmlChar(ch));
+      }
+    }
+    if (inSearchHit) out.push('</span>');
+    if (inLockedSelection) out.push('</span>');
+    if (ck.last) out.push('\u200b');
+    return out.join('');
+  }
+  // 画面の前後1画面分までのかたまりに色を付け、離れたものは色を外す
+  function colorVisibleChunks(refresh) {
+    const box = editorHighlight.getBoundingClientRect();
+    if (!box.width || !box.height || !hlChunks.length) return;
+    const size = isVertical ? box.width : box.height;
+    // 本文の進む向きでの、画面の開始側からの距離
+    const pos = (ck, atEnd) => {
+      const r = ck.el.getBoundingClientRect();
+      return isVertical ? box.right - (atEnd ? r.left : r.right) : (atEnd ? r.bottom : r.top) - box.top;
+    };
+    let lo = 0, hi = hlChunks.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (pos(hlChunks[m], true) < -size) lo = m + 1; else hi = m;
+    }
+    const first = lo;
+    let last = first;
+    while (last < hlChunks.length - 1 && pos(hlChunks[last], true) < size * 2) last++;
+    let off = 0;
+    hlChunks.forEach((ck, i) => {
+      if (i >= first && i <= last) {
+        if (refresh || ck.html === null) {
+          const html = chunkHtml(ck, off);
+          if (html !== ck.html) { ck.html = html; ck.el.innerHTML = html; }
+        }
+      } else if (ck.html !== null) {
+        ck.html = null;
+        ck.el.textContent = plainChunkText(ck);
+      }
+      off += ck.text.length;
+    });
+  }
+
+  // 表計算表示から戻ったとき・画面サイズが変わったときも、見える範囲を選び直す
+  if (window.ResizeObserver) new ResizeObserver(() => { colorVisibleChunks(); maybeScheduleLineNumbers(); }).observe(editorHighlight);
 
   let pinTrackText = null;
   let pinTrackTabId = null;
@@ -1127,33 +1355,43 @@
   }
   function renderHighlight() {
     const text = editor.value;
+    const lite = needsLite(text, liteMode && liteTabId === activeTabId);
+    liteTabId = activeTabId;
+    setLiteMode(lite, text);
     trackPinnedLine(text);
+    if (lite) {
+      updatePinnedLineBar();
+      return;
+    }
     const len = text.length;
 
-    const stack = [];
-    const bracketInfo = new Map();
-    for (let i = 0; i < len; i++) {
-      const ch = text[i];
-      if (OPEN_BRACKETS[ch]) {
-        const depth = stack.length;
-        stack.push({ char: ch, index: i, depth });
-        bracketInfo.set(i, { depth, matchIndex: -1 });
-      } else if (CLOSE_BRACKETS[ch]) {
-        const expectedOpen = CLOSE_BRACKETS[ch];
-        let foundIdx = -1;
-        for (let s = stack.length - 1; s >= 0; s--) {
-          if (stack[s].char === expectedOpen) {
-            foundIdx = s;
-            break;
+    let bracketInfo = hl.brackets;
+    if (hl.text !== text) {
+      const stack = [];
+      bracketInfo = new Map();
+      for (let i = 0; i < len; i++) {
+        const ch = text[i];
+        if (OPEN_BRACKETS[ch]) {
+          const depth = stack.length;
+          stack.push({ char: ch, index: i, depth });
+          bracketInfo.set(i, { depth, matchIndex: -1 });
+        } else if (CLOSE_BRACKETS[ch]) {
+          const expectedOpen = CLOSE_BRACKETS[ch];
+          let foundIdx = -1;
+          for (let s = stack.length - 1; s >= 0; s--) {
+            if (stack[s].char === expectedOpen) {
+              foundIdx = s;
+              break;
+            }
           }
-        }
-        if (foundIdx !== -1) {
-          const openItem = stack[foundIdx];
-          stack.length = foundIdx;
-          bracketInfo.set(openItem.index, { depth: openItem.depth, matchIndex: i });
-          bracketInfo.set(i, { depth: openItem.depth, matchIndex: openItem.index });
-        } else {
-          bracketInfo.set(i, { depth: -1, matchIndex: -1 });
+          if (foundIdx !== -1) {
+            const openItem = stack[foundIdx];
+            stack.length = foundIdx;
+            bracketInfo.set(openItem.index, { depth: openItem.depth, matchIndex: i });
+            bracketInfo.set(i, { depth: openItem.depth, matchIndex: openItem.index });
+          } else {
+            bracketInfo.set(i, { depth: -1, matchIndex: -1 });
+          }
         }
       }
     }
@@ -1184,56 +1422,13 @@
     const lockedRange = (isSelectLocked && lockedSelectionVisual && selectAnchor !== null && selectFocus !== null)
       ? { start: Math.min(selectAnchor, selectFocus), end: Math.max(selectAnchor, selectFocus) }
       : null;
-    const out = [];
-    let inSearchHit = false;
-    let inLockedSelection = false;
-
-    for (let i = 0; i < len; i++) {
-      const selected = !!lockedRange && i >= lockedRange.start && i < lockedRange.end;
-      if (selected && !inLockedSelection) {
-        out.push('<span class="hl-locked-selection">');
-        inLockedSelection = true;
-      } else if (!selected && inLockedSelection) {
-        if (inSearchHit) { out.push('</span>'); inSearchHit = false; }
-        out.push('</span>');
-        inLockedSelection = false;
-      }
-      const hit = searchHitMap ? searchHitMap[i] === 1 : false;
-      if (hit && !inSearchHit) {
-        out.push('<span class="hl-search">');
-        inSearchHit = true;
-      } else if (!hit && inSearchHit) {
-        out.push('</span>');
-        inSearchHit = false;
-      }
-
-      const ch = text[i];
-      if (showWhitespace && (ch === ' ' || ch === '\u3000' || ch === '\t' || ch === '\n')) {
-        if (ch === ' ') out.push('<span class="hl-ws">·</span>');
-        else if (ch === '\u3000') out.push('<span class="hl-ws">□</span>');
-        else if (ch === '\t') out.push('<span class="hl-ws">→ </span>');
-        else out.push('<span class="hl-ws">↵</span>\n');
-        continue;
-      }
-      if (bracketInfo.has(i)) {
-        const info = bracketInfo.get(i);
-        const classes = [];
-        if (info.matchIndex === -1) {
-          classes.push('brk-unmatched');
-        } else {
-          classes.push('brk-' + (info.depth % 6));
-          if (activePairSet.has(i)) classes.push('brk-match');
-        }
-        out.push(`<span class="${classes.join(' ')}">${escapeHtmlChar(ch)}</span>`);
-      } else {
-        out.push(escapeHtmlChar(ch));
-      }
-    }
-    if (inSearchHit) out.push('</span>');
-    if (inLockedSelection) out.push('</span>');
-    out.push('\u200b');
-
-    editorHighlight.innerHTML = out.join('');
+    const wsChanged = hl.ws !== showWhitespace;
+    hl = { text, brackets: bracketInfo, active: activePairSet, search: searchHitMap, locked: lockedRange, ws: showWhitespace };
+    updateHighlightChunks(text, wsChanged);
+    // 色付けは入力欄と同じ位置へ動かしてから、見える範囲を選ぶ
+    editorHighlight.scrollTop = editor.scrollTop;
+    editorHighlight.scrollLeft = editor.scrollLeft;
+    colorVisibleChunks(true);
     updatePinnedLineBar();
     if (isManuscript) renderManuscript();
     syncHighlightScroll();
@@ -1320,11 +1515,12 @@
     return null;
   }
   function setManuscript(on) {
+    if (on && liteMode) { showToast('軽量モードでは原稿用紙を使えません'); return; }
     // 表計算表示中は原稿用紙の置き場所（エディタ側）が隠れているので、先にテキスト表示へ戻す
     if (on && isTableMode()) setTableView(false);
     isManuscript = on;
     localStorage.setItem('jota_pwa_manuscript', on ? '1' : '0');
-    document.body.classList.toggle('manuscript-mode', on);
+    document.body.classList.toggle('manuscript-mode', on && !liteMode);
     if (on) renderManuscript();
   }
   function syncManuscriptBar() {
@@ -1430,6 +1626,7 @@
     return current;
   }
   function renderManuscript() {
+    if (liteMode) return;
     const view = document.getElementById('manuscriptView');
     if (!view || !isManuscript) return;
     view.classList.toggle('ms-view-horizontal', !msVertical);
@@ -1641,17 +1838,62 @@
   let gutterTimer = null;
   let lastCurrentLine = -1;
   let gutterMirror = null;
+  let gutterEnd = 0;       // 最終行の下端
+  let gutterWindow = null; // 描いている行の範囲 { from, to }
+  // 画面の前後1画面分の行番号だけを描く
+  function renderGutterWindow() {
+    if (!showLineNumbers || !lineOffsets.length) return;
+    const view = editor.clientHeight;
+    if (!view) return;
+    const top = editor.scrollTop;
+    const at = (y) => { // y を含む行
+      let lo = 0, hi = lineOffsets.length - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lineOffsets[m] <= y) lo = m; else hi = m - 1; }
+      return lo;
+    };
+    if (gutterWindow && gutterWindow.from <= at(top) && gutterWindow.to >= at(top + view)) return;
+    const from = at(top - view), to = at(top + view * 2);
+    let html = '';
+    for (let i = from; i <= to; i++) {
+      const h = (i + 1 < lineOffsets.length ? lineOffsets[i + 1] : gutterEnd) - lineOffsets[i];
+      html += `<div class="line-number${i === lastCurrentLine ? ' current' : ''}" data-line="${i + 1}" style="height:${h}px">${i + 1}</div>`;
+    }
+    lineGutterInner.innerHTML = html;
+    lineGutterInner.style.paddingTop = lineOffsets[from] + 'px';
+    gutterWindow = { from, to };
+  }
 
   function maybeScheduleLineNumbers() {
-    if (!showLineNumbers) return;
+    if (!showLineNumbers || liteMode) return;
     if (gutterCache.text === editor.value && gutterCache.width === editor.clientWidth && gutterCache.wrap === isWordWrap) return;
     if (gutterTimer) clearTimeout(gutterTimer);
     gutterTimer = setTimeout(renderLineNumbers, 60);
   }
 
+  function lineHeightsFromLayer(ck, own, total) {
+    const walker = document.createTreeWalker(ck.el, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const tops = [];
+    let node = walker.nextNode(), base = 0, at = 0;
+    for (const line of own) {
+      while (node && at >= base + node.length) { base += node.length; node = walker.nextNode(); }
+      if (!node) return null;
+      range.setStart(node, at - base);
+      range.setEnd(node, at - base + 1);
+      const r = range.getClientRects()[0];
+      if (!r) return null;
+      tops.push((r.top + r.bottom) / 2);
+      at += line.length + 1;
+    }
+    const out = tops.map((t, i) => (i + 1 < tops.length ? tops[i + 1] - t : 0));
+    out[out.length - 1] = total - out.reduce((x, h) => x + h, 0);
+    return out.every((h) => h > 0) ? out : null;
+  }
+
   function renderLineNumbers() {
-    if (!showLineNumbers) return;
+    if (!showLineNumbers || isVertical || !editor.clientWidth) return;
     const text = editor.value;
+    if (hl.text !== text) return; // 表示層が追いついたとき（renderHighlight）に改めて呼ばれる
     const lines = text.split('\n');
     const style = getComputedStyle(editor);
     const lineHeight = parseFloat(style.lineHeight) || 23.25;
@@ -1663,8 +1905,20 @@
     lineGutter.style.width = `calc(${digits}ch + 18px)`;
 
     const contentWidth = Math.max(40, editor.clientWidth - padLeft - padRight);
-    let heights;
-    if (lines.length <= 4000) {
+    // 行の高さは表示層のかたまりごとに求めて覚えておき、文章か幅・文字の大きさが変わったところだけ測り直す
+    const key = [contentWidth, style.font, style.lineHeight, isWordWrap, hl.ws].join('|');
+    const todo = [];
+    hlChunks.forEach((ck) => {
+      if (ck.sizeKey === key) return;
+      ck.sizeKey = key;
+      const own = ck.text.split('\n');
+      if (!ck.last) own.pop(); // かたまり末尾の改行の後ろは次のかたまりの行
+      ck.lineCount = own.length;
+      ck.heights = null;       // null=折り返しなし（全行が1行分の高さ）
+      const flat = !hl.ws && Math.abs(ck.el.getBoundingClientRect().height - own.length * lineHeight) < 1;
+      if (isWordWrap && !flat) todo.push([ck, own]);
+    });
+    if (todo.length) {
       if (!gutterMirror) {
         gutterMirror = document.createElement('div');
         gutterMirror.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;';
@@ -1674,34 +1928,44 @@
       gutterMirror.style.font = style.font;
       gutterMirror.style.lineHeight = style.lineHeight;
       gutterMirror.style.letterSpacing = style.letterSpacing;
-      gutterMirror.style.whiteSpace = isWordWrap ? 'pre-wrap' : 'pre';
+      gutterMirror.style.whiteSpace = 'pre-wrap';
       gutterMirror.style.overflowWrap = 'break-word';
       gutterMirror.style.wordBreak = 'normal';
       gutterMirror.style.tabSize = '2';
-      gutterMirror.innerHTML = '';
       const frag = document.createDocumentFragment();
-      lines.forEach((line) => {
+      todo.forEach(([, own]) => own.forEach((line) => {
         const d = document.createElement('div');
         d.textContent = line || '\u200b';
         frag.appendChild(d);
+      }));
+      gutterMirror.replaceChildren(frag);
+      let el = gutterMirror.firstElementChild;
+      todo.forEach(([ck, own]) => {
+        ck.heights = own.map(() => {
+          const h = el.getBoundingClientRect().height || lineHeight;
+          el = el.nextElementSibling;
+          return h;
+        });
+        // 写しと表示層で折り返しが食い違ったら（幅がぎりぎりの行）、表示層での実際の位置から求める
+        const real = ck.el.getBoundingClientRect().height;
+        if (!hl.ws && Math.abs(ck.heights.reduce((x, h) => x + h, 0) - real) > 1) {
+          const exact = lineHeightsFromLayer(ck, own, real);
+          if (exact) ck.heights = exact;
+        }
       });
-      gutterMirror.appendChild(frag);
-      heights = Array.from(gutterMirror.children).map((d) => d.getBoundingClientRect().height || lineHeight);
-    } else {
-      const cols = Math.max(8, Math.floor(contentWidth / ((parseFloat(style.fontSize) || 15) * 0.6)));
-      heights = lines.map((line) => Math.max(1, Math.ceil((line.length + 1) / cols)) * lineHeight);
     }
 
+    if (gutterMirror) gutterMirror.innerHTML = ''; // 測り終わったら本文の写しを残さない
     lineOffsets = [];
     let y = padTop;
-    const html = lines.map((_, i) => {
-      lineOffsets.push(y);
-      const h = heights[i] || lineHeight;
-      y += h;
-      return `<div class="line-number" data-line="${i + 1}" style="height:${h}px">${i + 1}</div>`;
-    }).join('');
-    lineGutterInner.innerHTML = html;
-    lineGutterInner.style.paddingTop = padTop + 'px';
+    hlChunks.forEach((ck) => {
+      for (let i = 0; i < ck.lineCount; i++) {
+        lineOffsets.push(y);
+        y += ck.heights ? ck.heights[i] : lineHeight;
+      }
+    });
+    gutterEnd = y;
+    gutterWindow = null;
     gutterCache = { text, width: editor.clientWidth, wrap: isWordWrap };
     lastCurrentLine = -1;
     syncHighlightScroll();
@@ -1713,9 +1977,10 @@
     const pos = isSelectLocked && selectFocus !== null ? selectFocus : editor.selectionEnd;
     const { lineIdx } = getLineAndCol(editor.value, pos);
     if (lineIdx === lastCurrentLine) return;
-    const prev = lineGutterInner.children[lastCurrentLine];
+    const base = gutterWindow ? gutterWindow.from : 0;
+    const prev = lineGutterInner.children[lastCurrentLine - base];
     if (prev) prev.classList.remove('current');
-    const cur = lineGutterInner.children[lineIdx];
+    const cur = lineGutterInner.children[lineIdx - base];
     if (cur) cur.classList.add('current');
     lastCurrentLine = lineIdx;
   }
@@ -1730,6 +1995,10 @@
   }
 
   // 指定行へジャンプ
+  function revealSelectionNatively() {
+    editor.blur();
+    editor.focus();
+  }
   function jumpToLine(lineNumber) {
     if (isTableMode()) {
       clearSheetRange();
@@ -1756,6 +2025,7 @@
     } else {
       editor.scrollTop = Math.max(0, y - lineHeight);
     }
+    if (liteMode) revealSelectionNatively();
     lastScrollTop = editor.scrollTop;
     setTimeout(() => { suppressScrollSelection = false; }, 50);
     syncHighlightScroll();
@@ -1817,14 +2087,90 @@
     return text.length + ':' + h.toString(36);
   }
 
+  // ---------- 履歴（元に戻す）の持ち方 ----------
+  // 本文を内容で区切ったかたまり（数百〜数千文字）に分け、直前の履歴と同じかたまりは同じ文字列を使い回す。
+  // 1件ずつが全文のかたまり一覧を持つので、どの履歴も単独で元の文章に戻せる（差分の連鎖ではない）。
+  function splitHistoryText(text) {
+    const out = [];
+    let start = 0, h = 0;
+    for (let i = 0; i < text.length; i++) {
+      h = ((h << 1) + Math.imul(text.charCodeAt(i), 0x9E3779B1)) | 0;
+      const n = i - start;
+      if (n >= 256 && ((h >>> 21) === 0 || n >= 8192)) { out.push(text.slice(start, i + 1)); start = i + 1; h = 0; }
+    }
+    if (start < text.length) out.push(text.slice(start));
+    return out;
+  }
+  function makeHistoryEntry(tab, value, start, end) {
+    const known = new Map();
+    [tab.undoStack, tab.redoStack].forEach((st) => {
+      const top = st && st[st.length - 1];
+      if (top && top.chunks) top.chunks.forEach((c) => known.set(c, c));
+    });
+    const chunks = splitHistoryText(value).map((c) => {
+      const same = known.get(c);
+      if (same !== undefined) return same;
+      // slice は元の全文を内部で抱え続けることがあるため、小さな文字列として作り直す
+      const copy = (' ' + c).slice(1);
+      known.set(copy, copy);
+      return copy;
+    });
+    return { chunks, len: value.length, start: start || 0, end: end || 0 };
+  }
+  function historyText(entry) { return entry.chunks.join(''); }
+  function pushHistory(tab, which, value, start, end) {
+    const stack = tab[which];
+    stack.push(makeHistoryEntry(tab, value, start, end));
+    if (stack.length > MAX_HISTORY) stack.shift();
+  }
+  // 保存用：タブごとに、重複のないかたまり一覧と番号の並びにする（本文とは別の場所に保存）
+  function packHistory(updatedAt) {
+    const out = { updatedAt, tabs: {} };
+    tabs.forEach((tab) => {
+      if (!tab.undoStack.length && !tab.redoStack.length) return;
+      const pool = [], index = new Map();
+      const pack = (st) => st.map((e) => [e.chunks.map((c) => {
+        let i = index.get(c);
+        if (i === undefined) { i = pool.length; pool.push(c); index.set(c, i); }
+        return i;
+      }), e.start, e.end]);
+      out.tabs[tab.id] = { undo: pack(tab.undoStack), redo: pack(tab.redoStack), pool };
+    });
+    return out;
+  }
+  function unpackHistory(saved, workspace) {
+    // 本文と同時に保存された履歴だけを使う（旧版で編集した後などは時刻が合わないので捨てる）
+    if (!saved || !saved.tabs || saved.updatedAt !== workspace.updatedAt) return;
+    tabs.forEach((tab) => {
+      const h = saved.tabs[tab.id];
+      if (!h || tab.undoStack.length || tab.redoStack.length) return;
+      const un = (list) => list.map(([ids, start, end]) => {
+        const chunks = ids.map((i) => h.pool[i]);
+        return { chunks, len: chunks.reduce((a, c) => a + c.length, 0), start, end };
+      });
+      try { tab.undoStack = un(h.undo); tab.redoStack = un(h.redo); }
+      catch (e) { tab.undoStack = []; tab.redoStack = []; }
+    });
+  }
+  // 旧形式（全文の value）の履歴を新形式へ
+  function upgradeHistory(tab) {
+    ['undoStack', 'redoStack'].forEach((which) => {
+      const old = tab[which] || [];
+      tab[which] = [];
+      old.forEach((e) => {
+        if (e && Array.isArray(e.chunks)) tab[which].push(e);
+        else if (e && typeof e.value === 'string') pushHistory(tab, which, e.value, e.start, e.end);
+      });
+    });
+  }
+
   function normalizeTab(tab) {
     tab.fileName = tab.fileName || null;
     tab.encoding = tab.encoding || 'UTF-8';
     tab.lineEnding = tab.lineEnding || '\n';
     if (!tab.savedHash) tab.savedHash = contentHash(tab.content || '');
     tab.viewMode = tab.viewMode || null;
-    tab.undoStack = tab.undoStack || [];
-    tab.redoStack = tab.redoStack || [];
+    upgradeHistory(tab);
     return tab;
   }
 
@@ -1833,7 +2179,10 @@
   }
 
   function isTabDirty(tab) {
-    return contentHash(tabContent(tab)) !== tab.savedHash;
+    const text = tabContent(tab);
+    // 長さが違えば中身を調べるまでもない（savedHash は「長さ:値」）
+    if (!String(tab.savedHash).startsWith(text.length + ':')) return true;
+    return contentHash(text) !== tab.savedHash;
   }
 
   let toastTimer = null;
@@ -1880,7 +2229,48 @@
     return tab.content.trim() ? deriveTabTitle(tab) : tab.title;
   }
 
+  // タブ一覧の左右にはみ出しているタブの数を出す（PC）。‹ › は1画面分ずつ移動
+  const tabScrollLeft = document.getElementById('tabScrollLeft');
+  const tabScrollRight = document.getElementById('tabScrollRight');
+  let lastTabsView = ''; // 前回描画時の「選択中タブ＋タブ数」
+  function updateTabOverflow() {
+    const over = tabBar.scrollWidth > tabBar.clientWidth + 1;
+    tabBarWrapper.classList.toggle('overflowing', over);
+    if (!over) return;
+    const box = tabBar.getBoundingClientRect();
+    let left = 0, right = 0;
+    tabBar.querySelectorAll('.tab-item').forEach((el) => {
+      const b = el.getBoundingClientRect();
+      const mid = (b.left + b.right) / 2; // 半分以上隠れていたら「画面外」と数える
+      if (mid < box.left) left++;
+      else if (mid > box.right) right++;
+    });
+    const max = tabBar.scrollWidth - tabBar.clientWidth;
+    const atStart = tabBar.scrollLeft <= 1, atEnd = tabBar.scrollLeft >= max - 1;
+    tabScrollLeft.textContent = left ? `‹ ${left}` : '‹';
+    tabScrollRight.textContent = right ? `${right} ›` : '›';
+    tabScrollLeft.disabled = atStart;
+    tabScrollRight.disabled = atEnd;
+    tabScrollLeft.title = left ? `左にあと${left}個のタブ` : '左へ';
+    tabScrollRight.title = right ? `右にあと${right}個のタブ` : '右へ';
+    tabBar.classList.toggle('more-left', !atStart);
+    tabBar.classList.toggle('more-right', !atEnd);
+  }
+  tabBar.addEventListener('scroll', updateTabOverflow, { passive: true });
+  if (window.ResizeObserver) new ResizeObserver(updateTabOverflow).observe(tabBarWrapper);
+  tabScrollLeft.addEventListener('click', () => tabBar.scrollBy({ left: -tabBar.clientWidth * 0.8, behavior: 'smooth' }));
+  tabScrollRight.addEventListener('click', () => tabBar.scrollBy({ left: tabBar.clientWidth * 0.8, behavior: 'smooth' }));
+  // タブ一覧の上でホイールを回すと左右に動く（トラックパッドの横スワイプはそのまま）
+  tabBarWrapper.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || tabBar.scrollWidth <= tabBar.clientWidth + 1) return;
+    const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? tabBar.clientWidth : 1;
+    e.preventDefault();
+    tabBar.scrollLeft += d * unit;
+  }, { passive: false });
+
   function renderTabs() {
+    const keepLeft = tabBar.scrollLeft;
     tabBar.innerHTML = '';
     tabs.forEach((tab) => {
       const el = document.createElement('div');
@@ -1916,10 +2306,16 @@
       tabBar.appendChild(el);
     });
 
+    // 見ていた位置を保つ。選択中のタブへ動かすのは、タブを切り替え・増減したときだけ
+    updateTabOverflow();
+    tabBar.scrollLeft = keepLeft;
+    const view = activeTabId + '|' + tabs.length;
     const activeEl = tabBar.querySelector('.tab-item.active');
-    if (activeEl) {
+    if (activeEl && view !== lastTabsView) {
       activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
     }
+    lastTabsView = view;
+    updateTabOverflow();
   }
 
   function switchTab(id) {
@@ -1937,6 +2333,7 @@
     activeTabId = id;
     const next = getActiveTab();
     if (!next) return;
+    if (needsLite(next.content || '')) markHeavyOpening(getTabDisplayTitle(next), next.content.length);
 
     suppressScrollSelection = true;
     editor.value = next.content;
@@ -2055,24 +2452,17 @@
     if (!tab) return;
 
     const now = Date.now();
-    const currentState = {
-      value: editor.value,
-      start: editor.selectionStart,
-      end: editor.selectionEnd
-    };
+    const value = editor.value;
 
     const top = tab.undoStack[tab.undoStack.length - 1];
-    if (top && top.value === currentState.value) return;
+    if (top && top.len === value.length && historyText(top) === value) return;
 
-    if (!force && top && now - lastSnapshotTime < 450 && Math.abs(currentState.value.length - top.value.length) <= 2) {
+    if (!force && top && now - lastSnapshotTime < 450 && Math.abs(value.length - top.len) <= 2) {
       lastSnapshotTime = now;
       return;
     }
 
-    tab.undoStack.push(currentState);
-    if (tab.undoStack.length > MAX_HISTORY) {
-      tab.undoStack.shift();
-    }
+    pushHistory(tab, 'undoStack', value, editor.selectionStart, editor.selectionEnd);
     tab.redoStack = [];
     lastSnapshotTime = now;
     updateHistoryButtons();
@@ -2083,18 +2473,14 @@
     const tab = getActiveTab();
     if (!tab || tab.undoStack.length === 0) return;
 
-    tab.redoStack.push({
-      value: editor.value,
-      start: editor.selectionStart,
-      end: editor.selectionEnd
-    });
-    if (tab.redoStack.length > MAX_HISTORY) tab.redoStack.shift();
+    pushHistory(tab, 'redoStack', editor.value, editor.selectionStart, editor.selectionEnd);
 
     const prev = tab.undoStack.pop();
-    editor.value = prev.value;
+    const prevText = historyText(prev);
+    editor.value = prevText;
     if (!keepButtonFocus && !isTableMode() && !isHtmlMode()) editor.focus();
     editor.setSelectionRange(prev.start, prev.end);
-    tab.content = prev.value;
+    tab.content = prevText;
 
     updateHistoryButtons();
     renderHighlight();
@@ -2111,18 +2497,14 @@
     const tab = getActiveTab();
     if (!tab || tab.redoStack.length === 0) return;
 
-    tab.undoStack.push({
-      value: editor.value,
-      start: editor.selectionStart,
-      end: editor.selectionEnd
-    });
-    if (tab.undoStack.length > MAX_HISTORY) tab.undoStack.shift();
+    pushHistory(tab, 'undoStack', editor.value, editor.selectionStart, editor.selectionEnd);
 
     const next = tab.redoStack.pop();
-    editor.value = next.value;
+    const nextText = historyText(next);
+    editor.value = nextText;
     if (!keepButtonFocus && !isTableMode() && !isHtmlMode()) editor.focus();
     editor.setSelectionRange(next.start, next.end);
-    tab.content = next.value;
+    tab.content = nextText;
 
     updateHistoryButtons();
     renderHighlight();
@@ -2450,8 +2832,7 @@
           tab.content = ch.text;
           touchedActive = true;
         } else {
-          tab.undoStack.push({ value: tab.content || '', start: 0, end: 0 });
-          if (tab.undoStack.length > MAX_HISTORY) tab.undoStack.shift();
+          pushHistory(tab, 'undoStack', tab.content || '', 0, 0);
           tab.redoStack = [];
           tab.content = ch.text;
         }
@@ -2596,8 +2977,7 @@
   }
   function pushUndoForTab(tab) {
     if (tab.id === activeTabId) { pushUndoSnapshot(true); return; }
-    tab.undoStack.push({ value: tab.content || '', start: 0, end: 0 });
-    if (tab.undoStack.length > MAX_HISTORY) tab.undoStack.shift();
+    pushHistory(tab, 'undoStack', tab.content || '', 0, 0);
     tab.redoStack = [];
   }
   // マクロの結果をタブへ反映。1回の実行で、各タブの「元に戻す」は1回分だけ積む
@@ -2691,7 +3071,7 @@
     let res;
     try {
       res = await BookKit.runMacro({
-        workerURL: 'macro-runtime.js?v=20261222b',
+        workerURL: 'macro-runtime.js?v=20261227e',
         engineSrc: sheetEngineSource(),
         book: { sheets: macroSheetSnapshot(ctx), activeId: ctx.base ? ctx.base.id : null, selection: macroSelection(ctx) },
         modules,
@@ -3225,7 +3605,7 @@ log(...) / console.log(...) … この欄に表示
     let appHtml = null;
     try {
       const [tpl, runtime, kit] = await Promise.all(['book-app.html', 'macro-runtime.js', 'book-kit.js']
-        .map((u) => fetch(u + '?v=20261222b').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
+        .map((u) => fetch(u + '?v=20261227e').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
       appHtml = BookKit.buildAppHtml(tpl, appData, { engine: sheetEngineSource(), runtime, kit });
     } catch (e) {
       showToast('単体版（index.html）を作れませんでした。表とマクロだけ書き出します');
@@ -5647,7 +6027,7 @@ ${AI_ASK_PLACEHOLDER}
       }
       case 'segFilter':
         if (sheetRange) toggleSegFilterForRange();
-        else {
+        else if (!toggleSegFilterForCell()) {
           sheetRangeMode = true;
           document.body.classList.add('sheet-range-mode');
           document.getElementById('sheetRangeBtn').classList.add('active');
@@ -5767,6 +6147,7 @@ ${AI_ASK_PLACEHOLDER}
     const input = formulaEditingInput();
     document.body.classList.toggle('sheet-formula-picking',
       !!sheetFormulaEdit || !!(input && isFormulaEditValue(input.value)));
+    renderFormulaHint();
   }
   function clearFormulaPickVisuals() {
     sheetTable.querySelectorAll('.sheet-picked, .sheet-pick-origin')
@@ -5782,6 +6163,358 @@ ${AI_ASK_PLACEHOLDER}
     clearFormulaPickVisuals();
     updateFormulaPickMode();
   }
+  // ==========================================
+  // 関数入力ガイド：関数名の候補・引数の説明・書き方の例を数式バーの下に出す。
+  // 関数の編集中だけ表のツールバーと入れ替わりで表示する（セルを隠さない・高さは一定）。
+  // SHEET_FN_HELP: 名前: [引数（? は省略可）, 末尾の何個が繰り返しか, 説明, 例]
+  // ==========================================
+  const SHEET_FN_HELP = {
+    SUM: ['数値・範囲1,数値・範囲2?', 1, '合計', '=SUM(B2:B6)'],
+    AVERAGE: ['数値・範囲1,数値・範囲2?', 1, '平均', '=AVERAGE(B2:B6)'],
+    COUNT: ['範囲1,範囲2?', 1, '数値が入ったセルの個数', '=COUNT(B2:B6)'],
+    COUNTA: ['範囲1,範囲2?', 1, '空でないセルの個数', '=COUNTA(A2:A6)'],
+    COUNTBLANK: ['範囲', 0, '空のセルの個数', '=COUNTBLANK(A2:A6)'],
+    MAX: ['数値・範囲1,数値・範囲2?', 1, '最大値', '=MAX(B2:B6)'],
+    MIN: ['数値・範囲1,数値・範囲2?', 1, '最小値', '=MIN(B2:B6)'],
+    MEDIAN: ['数値・範囲1,数値・範囲2?', 1, '中央値', '=MEDIAN(B2:B6)'],
+    MODE: ['数値・範囲1,数値・範囲2?', 1, '最頻値', '=MODE(B2:B6)'],
+    LARGE: ['範囲,順位', 0, '大きい方から何番目かの値', '=LARGE(B2:B6,2)'],
+    SMALL: ['範囲,順位', 0, '小さい方から何番目かの値', '=SMALL(B2:B6,2)'],
+    RANK: ['数値,範囲,順序?', 0, '順位', '=RANK(B2,B2:B6,0)'],
+    STDEV: ['数値・範囲1,数値・範囲2?', 1, '標準偏差（標本）', '=STDEV(B2:B6)'],
+    STDEVP: ['数値・範囲1,数値・範囲2?', 1, '標準偏差（母集団）', '=STDEVP(B2:B6)'],
+    VAR: ['数値・範囲1,数値・範囲2?', 1, '分散（標本）', '=VAR(B2:B6)'],
+    VARP: ['数値・範囲1,数値・範囲2?', 1, '分散（母集団）', '=VARP(B2:B6)'],
+    SUMPRODUCT: ['範囲1,範囲2?', 1, '同じ位置どうしを掛けて合計', '=SUMPRODUCT(B2:B6,C2:C6)'],
+    IF: ['論理式,真の場合,偽の場合?', 0, '条件で値を分ける', '=IF(B2>=60,"合格","不合格")'],
+    IFS: ['論理式1,値1,論理式2?,値2?', 2, '複数の条件を上から順に判定', '=IFS(B2>=80,"A",B2>=60,"B",TRUE,"C")'],
+    AND: ['論理式1,論理式2?', 1, 'すべての条件が成立すれば真', '=IF(AND(B2>=60,C2>=60),"合格","不合格")'],
+    OR: ['論理式1,論理式2?', 1, 'どれかの条件が成立すれば真', '=IF(OR(B2>=60,C2>=60),"合格","不合格")'],
+    NOT: ['論理式', 0, '条件の真偽を逆にする', '=IF(NOT(A2=""),"入力済","未入力")'],
+    IFERROR: ['値,エラーの場合', 0, 'エラーのときだけ別の値を出す', '=IFERROR(B2/D2,"-")'],
+    IFNA: ['値,エラーの場合', 0, '見つからないときだけ別の値を出す', '=IFNA(VLOOKUP("なし",A2:B6,2,FALSE),"-")'],
+    CHOOSE: ['番号,値1,値2?', 1, '番号の位置にある値', '=CHOOSE(2,"春","夏","秋")'],
+    COUNTIF: ['条件範囲,検索条件', 0, '条件に合うセルの個数', '=COUNTIF(B2:B6,">=60")'],
+    COUNTIFS: ['条件範囲1,検索条件1,条件範囲2?,検索条件2?', 2, 'すべての条件に合う個数', '=COUNTIFS(B2:B6,">=60",C2:C6,">=60")'],
+    SUMIF: ['条件範囲,検索条件,合計範囲?', 0, '条件に合う行の合計', '=SUMIF(A2:A6,"りんご",B2:B6)'],
+    SUMIFS: ['合計範囲,条件範囲1,検索条件1,条件範囲2?,検索条件2?', 2, 'すべての条件に合う行の合計', '=SUMIFS(B2:B6,A2:A6,"りんご",C2:C6,">=60")'],
+    AVERAGEIF: ['条件範囲,検索条件,平均範囲?', 0, '条件に合う行の平均', '=AVERAGEIF(A2:A6,"りんご",B2:B6)'],
+    AVERAGEIFS: ['平均範囲,条件範囲1,検索条件1,条件範囲2?,検索条件2?', 2, 'すべての条件に合う行の平均', '=AVERAGEIFS(B2:B6,A2:A6,"りんご")'],
+    MAXIFS: ['最大範囲,条件範囲1,検索条件1,条件範囲2?,検索条件2?', 2, '条件に合う行の最大値', '=MAXIFS(B2:B6,A2:A6,"りんご")'],
+    MINIFS: ['最小範囲,条件範囲1,検索条件1,条件範囲2?,検索条件2?', 2, '条件に合う行の最小値', '=MINIFS(B2:B6,A2:A6,"りんご")'],
+    VLOOKUP: ['検索値,表の範囲,列番号,検索の型?', 0, '表の左端の列を探し、同じ行の値を返す', '=VLOOKUP("みかん",A2:C6,2,FALSE)'],
+    HLOOKUP: ['検索値,表の範囲,行番号,検索の型?', 0, '表の上端の行を探し、同じ列の値を返す', '=HLOOKUP("点1",A1:C6,2,FALSE)'],
+    XLOOKUP: ['検索値,検索範囲,戻り範囲,見つからない場合?,一致モード?', 0, '検索範囲で探し、戻り範囲の同じ位置を返す', '=XLOOKUP("みかん",A2:A6,B2:B6,"なし")'],
+    INDEX: ['範囲,行番号,列番号?', 0, '範囲の中の、指定した位置の値', '=INDEX(A2:C6,2,3)'],
+    MATCH: ['検索値,検索範囲,照合の種類?', 0, '検索範囲の何番目にあるか', '=MATCH("みかん",A2:A6,0)'],
+    FILTER: ['範囲,抽出条件,該当なしの場合?', 0, '条件に合う行だけを並べて表示', '=FILTER(A2:C6,B2:B6>=60,"なし")'],
+    UNIQUE: ['範囲', 0, '重複を除いて並べる', '=UNIQUE(A2:A6)'],
+    SORT: ['範囲,並べ替え列?,並べ替え順序?', 0, '並べ替えて表示', '=SORT(A2:C6,2,-1)'],
+    TRANSPOSE: ['範囲', 0, '行と列を入れ替えて表示', '=TRANSPOSE(A1:C2)'],
+    ROWS: ['範囲', 0, '範囲の行数', '=ROWS(A2:A6)'],
+    COLUMNS: ['範囲', 0, '範囲の列数', '=COLUMNS(A1:C1)'],
+    ROUND: ['数値,桁数?', 0, '四捨五入', '=ROUND(B2/3,1)'],
+    ROUNDUP: ['数値,桁数?', 0, '切り上げ', '=ROUNDUP(B2/3,0)'],
+    ROUNDDOWN: ['数値,桁数?', 0, '切り捨て', '=ROUNDDOWN(B2/3,0)'],
+    INT: ['数値', 0, '小数点以下を切り捨て（負の数は小さい方へ）', '=INT(B2/3)'],
+    TRUNC: ['数値,桁数?', 0, '指定した桁で切り捨て', '=TRUNC(B2/3,1)'],
+    CEILING: ['数値,基準値', 0, '基準値の倍数に切り上げ', '=CEILING(B2,50)'],
+    FLOOR: ['数値,基準値', 0, '基準値の倍数に切り捨て', '=FLOOR(B2,50)'],
+    MOD: ['数値,割る数', 0, '割り算の余り', '=MOD(B2,7)'],
+    ABS: ['数値', 0, '絶対値', '=ABS(B2-C2)'],
+    SIGN: ['数値', 0, '正なら1、負なら-1、0なら0', '=SIGN(B2)'],
+    SQRT: ['数値', 0, '平方根', '=SQRT(B2)'],
+    POWER: ['数値,指数', 0, 'べき乗', '=POWER(2,10)'],
+    EXP: ['数値', 0, 'e のべき乗', '=EXP(1)'],
+    LN: ['数値', 0, '自然対数', '=LN(B2)'],
+    LOG: ['数値,底?', 0, '対数（底を省くと10）', '=LOG(8,2)'],
+    LOG10: ['数値', 0, '常用対数', '=LOG10(100)'],
+    PI: ['', 0, '円周率', '=PI()'],
+    GCD: ['数値・範囲1,数値・範囲2?', 1, '最大公約数', '=GCD(12,18)'],
+    LCM: ['数値・範囲1,数値・範囲2?', 1, '最小公倍数', '=LCM(4,6)'],
+    RAND: ['', 0, '0以上1未満の乱数', '=RAND()'],
+    RANDBETWEEN: ['最小値,最大値', 0, '指定した範囲の整数の乱数', '=RANDBETWEEN(1,6)'],
+    LEFT: ['文字列,文字数?', 0, '左から取り出す', '=LEFT(A2,2)'],
+    RIGHT: ['文字列,文字数?', 0, '右から取り出す', '=RIGHT(A2,2)'],
+    MID: ['文字列,開始位置,文字数', 0, '途中から取り出す', '=MID(A2,2,1)'],
+    LEN: ['文字列', 0, '文字数', '=LEN(A2)'],
+    FIND: ['探す文字,文字列,開始位置?', 0, '何文字目にあるか（大文字小文字を区別）', '=FIND("ん",A2)'],
+    SEARCH: ['探す文字,文字列,開始位置?', 0, '何文字目にあるか（大文字小文字を区別しない）', '=SEARCH("ん",A2)'],
+    SUBSTITUTE: ['文字列,探す文字,置き換え後の文字,何番目?', 0, '文字を置き換える', '=SUBSTITUTE(A2,"りんご","林檎")'],
+    REPLACE: ['文字列,開始位置,文字数,置き換え後の文字', 0, '位置を指定して置き換える', '=REPLACE(A2,1,1,"○")'],
+    CONCAT: ['文字列・範囲1,文字列・範囲2?', 1, '文字をつなげる', '=CONCAT(A2,"：",B2)'],
+    TEXTJOIN: ['区切り文字,空セルを無視,文字列・範囲1,文字列・範囲2?', 1, '区切り文字をはさんでつなげる', '=TEXTJOIN("、",TRUE,A2:A6)'],
+    TEXT: ['数値・日付,表示形式', 0, '表示形式を付けて文字にする', '=TEXT(B2,"#,##0")'],
+    VALUE: ['文字列', 0, '文字を数値にする', '=VALUE("1,200")'],
+    TRIM: ['文字列', 0, '余分な空白を取り除く', '=TRIM(A2)'],
+    UPPER: ['文字列', 0, '大文字にする', '=UPPER("abc")'],
+    LOWER: ['文字列', 0, '小文字にする', '=LOWER("ABC")'],
+    REPT: ['文字列,回数', 0, '文字を繰り返す', '=REPT("★",3)'],
+    CHAR: ['文字コード', 0, '文字コードの文字', '=CHAR(65)'],
+    CODE: ['文字列', 0, '先頭の文字の文字コード', '=CODE("A")'],
+    TODAY: ['', 0, '今日の日付（日数の数値）', '=TEXT(TODAY(),"yyyy/mm/dd")'],
+    NOW: ['', 0, '現在の日時（日数の数値）', '=TEXT(NOW(),"yyyy/mm/dd")'],
+    DATE: ['年,月,日', 0, '日付を作る（日数の数値）', '=TEXT(DATE(2026,4,1),"yyyy/mm/dd")'],
+    TIME: ['時,分,秒', 0, '時刻を作る（1日を1とした数値）', '=TIME(12,30,0)'],
+    YEAR: ['日付', 0, '年', '=YEAR(D3)'],
+    MONTH: ['日付', 0, '月', '=MONTH(D3)'],
+    DAY: ['日付', 0, '日', '=DAY(D3)'],
+    HOUR: ['日付', 0, '時', '=HOUR(NOW())'],
+    MINUTE: ['日付', 0, '分', '=MINUTE(NOW())'],
+    SECOND: ['日付', 0, '秒', '=SECOND(NOW())'],
+    WEEKDAY: ['日付,週の種類?', 0, '曜日の番号', '=WEEKDAY(D3,2)'],
+    EDATE: ['日付,月数', 0, '何か月後の日付（日数の数値）', '=TEXT(EDATE(D3,1),"yyyy/mm/dd")'],
+    EOMONTH: ['日付,月数', 0, '何か月後の月末（日数の数値）', '=TEXT(EOMONTH(D3,0),"yyyy/mm/dd")'],
+    DATEDIF: ['開始日,終了日,単位', 0, '2つの日付の間隔', '=DATEDIF(D3,TODAY(),"Y")']
+  };
+  const SHEET_FN_COMMON = ['SUM', 'IF', 'AVERAGE', 'COUNTIF', 'SUMIF', 'VLOOKUP', 'ROUND', 'COUNTA', 'MAX', 'MIN', 'IFERROR', 'TEXT'];
+  // 引数ごとのヒントと、タップで入る書き方。[表示, 入れる文字]。«» は入れた後に選択される部分
+  const SHEET_ARG_CRITERIA = { hint: '条件は " " で囲む。例 ">=60"、"りんご"、"*県"（*は何文字でも）',
+    chips: [['">=60" 以上', '">=«60»"'], ['"<60" 未満', '"<«60»"'], ['"りんご" 一致', '"«りんご»"'], ['"*県*" 含む', '"*«県»*"'],
+      ['"<>りんご" 以外', '"<>«りんご»"'], ['"<>" 空以外', '"<>"'], ['">="&セル', '">="&']] };
+  const SHEET_ARG_LOGIC = { hint: '例 B2>=60、A2="合格"、A2<>""（空でない）', logic: true,
+    chips: [['AND( すべて成立', 'AND('], ['OR( どれか成立', 'OR('], ['NOT( 逆', 'NOT(']] };
+  const SHEET_LOGIC_OPS = [['>=60 以上', '>=«60»'], ['<60 未満', '<«60»'], ['=60 等しい', '=«60»'], ['="文字" 一致', '="«文字»"'],
+    ['<>"文字" 以外', '<>"«文字»"'], ['="" 空', '=""'], ['<>"" 空でない', '<>""']];
+  const SHEET_ARG_RESULT = { hint: '文字は " " で囲む。数値・セル・計算式・関数も可',
+    chips: [['"文字"', '"«文字»"'], ['"" 空欄', '""'], ['IF( さらに分ける', 'IF(']] };
+  const SHEET_ARG_TEXT = { hint: 'セルをタップ、または文字を " " で囲む', chips: [['"文字"', '"«文字»"']] };
+  const SHEET_ARG_DATE = { hint: '2026/4/1 の形で入力したセルをタップ', chips: [['TODAY() 今日', 'TODAY()']] };
+  const SHEET_ARG_DIGITS = { hint: '0=整数、1=小数第1位、-1=十の位', chips: [['0 整数', '0'], ['1 小数第1位', '1'], ['2 小数第2位', '2'], ['-1 十の位', '-1']] };
+  const SHEET_ARG_RANGE = { hint: 'セルをタップ／なぞって範囲を指定。例 B2:B10' };
+  const SHEET_ARG_HELP = {
+    論理式: SHEET_ARG_LOGIC, 検索条件: SHEET_ARG_CRITERIA,
+    抽出条件: { hint: '範囲と同じ行数の列に条件を付ける。例 B2:B10>=60', logic: true },
+    真の場合: SHEET_ARG_RESULT, 偽の場合: SHEET_ARG_RESULT, 値: SHEET_ARG_RESULT,
+    エラーの場合: SHEET_ARG_RESULT, 見つからない場合: SHEET_ARG_RESULT, 該当なしの場合: SHEET_ARG_RESULT,
+    検索値: { hint: '探す値。セルをタップ、または "文字"・数値', chips: [['"文字"', '"«文字»"']] },
+    表の範囲: { hint: '見出しも含めて表全体をなぞる。コピーするなら $A$2:$C$10 と固定' },
+    列番号: { hint: '範囲の左から何列目の値を返すか（1から）', chips: [['2', '2'], ['3', '3'], ['4', '4']] },
+    行番号: { hint: '範囲の上から何行目か（1から）', chips: [['1', '1'], ['2', '2'], ['3', '3']] },
+    検索の型: { hint: 'ふつうは FALSE（完全一致）。省略すると近似になる', chips: [['FALSE 完全一致', 'FALSE'], ['TRUE 近似', 'TRUE']] },
+    照合の種類: { hint: 'ふつうは 0（完全一致）。省略すると 1 になる', chips: [['0 完全一致', '0'], ['1 以下で最大', '1'], ['-1 以上で最小', '-1']] },
+    一致モード: { hint: '省略すると完全一致', chips: [['0 完全一致', '0'], ['2 ワイルドカード', '2']] },
+    順序: { hint: '省略すると大きい順', chips: [['0 大きい順', '0'], ['1 小さい順', '1']] },
+    並べ替え順序: { hint: '省略すると昇順', chips: [['1 昇順', '1'], ['-1 降順', '-1']] },
+    並べ替え列: { hint: '範囲の左から何列目で並べ替えるか', chips: [['1', '1'], ['2', '2'], ['3', '3']] },
+    順位: { hint: '何番目か', chips: [['1', '1'], ['2', '2'], ['3', '3']] },
+    桁数: SHEET_ARG_DIGITS,
+    単位: { hint: '年齢・年数は "Y"', chips: [['"Y" 年', '"Y"'], ['"M" 月', '"M"'], ['"D" 日', '"D"']] },
+    週の種類: { hint: '曜日の数え方', chips: [['1 日曜=1', '1'], ['2 月曜=1', '2'], ['3 月曜=0', '3']] },
+    表示形式: { hint: '" " で囲む', chips: [['"#,##0" 桁区切り', '"#,##0"'], ['"0.00" 小数2桁', '"0.00"'], ['"0%" 百分率', '"0%"'],
+      ['"yyyy/mm/dd" 日付', '"yyyy/mm/dd"'], ['"m月d日"', '"m月d日"']] },
+    区切り文字: { hint: '" " で囲む', chips: [['"、"', '"、"'], ['"," ', '","'], ['" " 空白', '" "'], ['"" なし', '""']] },
+    空セルを無視: { hint: 'ふつうは TRUE', chips: [['TRUE 無視する', 'TRUE'], ['FALSE 残す', 'FALSE']] },
+    文字列: SHEET_ARG_TEXT, 探す文字: SHEET_ARG_TEXT, 置き換え後の文字: SHEET_ARG_TEXT, '文字列・範囲': SHEET_ARG_TEXT,
+    日付: SHEET_ARG_DATE, 開始日: SHEET_ARG_DATE, 終了日: SHEET_ARG_DATE, '数値・日付': SHEET_ARG_DATE,
+    範囲: SHEET_ARG_RANGE, 条件範囲: { hint: '条件を調べる範囲。例 A2:A10' }, 検索範囲: { hint: '探す範囲（1列か1行）。例 A2:A10' },
+    戻り範囲: { hint: '返す値の範囲。検索範囲と同じ行数にする' },
+    合計範囲: { hint: '合計する範囲。条件範囲と同じ行数にする' }, 平均範囲: { hint: '平均する範囲。条件範囲と同じ行数にする' },
+    最大範囲: { hint: '最大値を探す範囲。条件範囲と同じ行数にする' }, 最小範囲: { hint: '最小値を探す範囲。条件範囲と同じ行数にする' },
+    '数値・範囲': { hint: 'セルをタップ／なぞって範囲を指定。例 B2:B10' },
+    数値: { hint: 'セルをタップ、または数値・計算式' }
+  };
+  const sheetFnHint = document.getElementById('sheetFnHint');
+  const sheetFnSig = document.getElementById('sheetFnSig');
+  const sheetFnChips = document.getElementById('sheetFnChips');
+  let sheetFnList = null;  // 関数名の候補を表示中 { names, sel, from, to }
+  // カーソル位置がどの関数の何番目の引数か（文字列・タブ名の中の括弧やカンマは数えない）
+  function formulaCaretInfo(value, caret) {
+    const stack = [];
+    let quote = '', quoteAt = -1;
+    for (let i = 1; i < caret; i++) {
+      const ch = value[i];
+      if (quote) { if (ch === quote) quote = ''; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; quoteAt = i; continue; }
+      if (ch === '(') {
+        const m = value.slice(1, i).match(/([A-Za-z][A-Za-z0-9_.]*)\s*$/);
+        stack.push({ name: m ? m[1].toUpperCase() : '', index: 0, argStart: i + 1 });
+      } else if (ch === ')') stack.pop();
+      else if ((ch === ',' || ch === ';') && stack.length) {
+        const top = stack[stack.length - 1];
+        top.index++;
+        top.argStart = i + 1;
+      }
+    }
+    // 関数名のない ( ) は計算の括弧なので、その外側の関数を見る
+    let call = null;
+    for (let k = stack.length - 1; k >= 0 && !call; k--) if (stack[k].name) call = stack[k];
+    return { call, depth: stack.length, inString: quote === '"', stringAt: quote === '"' ? quoteAt : -1, inQuote: !!quote };
+  }
+  function sheetFnArgs(name) {
+    const [spec, repeat] = SHEET_FN_HELP[name];
+    const args = spec ? spec.split(',').map((a) => ({ name: a.replace(/\?$/, ''), optional: a.endsWith('?') })) : [];
+    return { args, repeat };
+  }
+  // index 番目の引数。繰り返せる関数では 条件範囲3 のように番号を続ける
+  function sheetFnArgAt(name, index) {
+    const { args, repeat } = sheetFnArgs(name);
+    if (index < args.length) return args[index];
+    if (!repeat) return null;
+    const over = index - args.length;
+    const src = args[args.length - repeat + (over % repeat)];
+    const n = Number((src.name.match(/\d+$/) || ['1'])[0]) + Math.floor(over / repeat) + 1;
+    return { name: src.name.replace(/\d+$/, '') + n, optional: true };
+  }
+  function addFnChip(label, insert, cls) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sheet-fn-chip' + (cls ? ' ' + cls : '');
+    b.textContent = label;
+    b.dataset.insert = insert;
+    sheetFnChips.appendChild(b);
+    return b;
+  }
+  function renderFormulaHint() {
+    sheetFnList = null;
+    if (!document.body.classList.contains('sheet-formula-picking')) return;
+    const value = sheetFormulaInput.value;
+    const caret = sheetFormulaInput.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    const info = formulaCaretInfo(value, caret);
+    sheetFnSig.innerHTML = '';
+    sheetFnChips.innerHTML = '';
+    sheetFnChips.scrollLeft = 0;
+    const put = (text, cls) => {
+      const s = document.createElement('span');
+      if (cls) s.className = cls;
+      s.textContent = text;
+      sheetFnSig.appendChild(s);
+      return s;
+    };
+    // 1) 関数名の入力中：候補
+    const word = !info.inQuote && !/^[A-Za-z0-9_.(!:]/.test(value.slice(caret)) &&
+      before.match(/(?:^|[^A-Za-z0-9_.$!:])([A-Za-z][A-Za-z0-9]*)$/);
+    if (word) {
+      const q = word[1].toUpperCase();
+      const names = Object.keys(SHEET_FN_HELP).filter((n) => n.startsWith(q))
+        .sort((a, b) => {
+          const pa = SHEET_FN_COMMON.indexOf(a), pb = SHEET_FN_COMMON.indexOf(b);
+          return (pa < 0 ? 99 : pa) - (pb < 0 ? 99 : pb) || a.localeCompare(b);
+        });
+      if (names.length) {
+        sheetFnList = { names, sel: 0, from: caret - word[1].length, to: caret };
+        names.forEach((n) => addFnChip(n, '', 'fn').dataset.fn = n);
+        showFnListSelection();
+        return;
+      }
+    }
+    // 2) 関数の外
+    if (!info.call) {
+      put(before.length > 1 ? '+ - * / でつなぐ。Enter（✓）で確定' : '関数を選ぶか、セルをタップ');
+      if (/[=+\-*/^&(<>,]\s*$/.test(before)) SHEET_FN_COMMON.forEach((n) => { addFnChip(n, '', 'fn').dataset.fn = n; });
+      else ['+', '-', '*', '/'].forEach((op) => addFnChip(op, op));
+      return;
+    }
+    // 3) 関数の引数
+    const { name, index, argStart } = info.call;
+    if (!SHEET_FN_HELP[name]) { put(`${name} は使えない関数です`, 'warn'); return; }
+    const { args, repeat } = sheetFnArgs(name);
+    const cur = sheetFnArgAt(name, index);
+    put(name + '(', 'name');
+    const shown = Math.max(args.length, index + 1);
+    for (let k = 0; k < shown; k++) {
+      const a = sheetFnArgAt(name, k);
+      if (!a) break;
+      if (k) put(', ');
+      const el = put(a.optional ? `[${a.name}]` : a.name, k === index ? 'cur' : '');
+      if (k === index && cur) el.id = 'sheetFnCur';
+    }
+    put((repeat ? ', …' : '') + ')');
+    const help = cur ? SHEET_ARG_HELP[cur.name.replace(/\d+$/, '')] : null;
+    put(' ' + (cur ? (help ? help.hint : SHEET_FN_HELP[name][3]) : args.length ? '引数が多すぎます' : SHEET_FN_HELP[name][2]), 'hint');
+    if (!info.inQuote || info.inString) {
+      const arg = before.slice(argStart).trim();
+      if (cur && help && !info.inQuote) {
+        // 比較の左側が入ったら比較の書き方、まだ空なら引数そのものの例
+        if (arg && help.logic && !/[<>=]/.test(arg) && !/[+\-*/^&(]$/.test(arg)) SHEET_LOGIC_OPS.forEach(([l, t]) => addFnChip(l, t));
+        else if (!arg && help.chips) help.chips.forEach(([l, t]) => addFnChip(l, t));
+      }
+      if (arg || !args.length) {
+        const next = sheetFnArgAt(name, index + 1);
+        const comma = next ? addFnChip(`, 次へ：${next.name}`, ',', 'next') : null;
+        const canClose = !next || next.optional;
+        const close = canClose ? addFnChip(') 閉じる', ')', 'next') : null;
+        // 比較の途中でなければ先頭に出す。SUM のように繰り返すだけの引数なら「閉じる」を先に
+        const order = next && next.optional && repeat ? [comma, close] : [close, comma];
+        if (info.inQuote || !(help && help.logic && !/[<>=(]/.test(arg))) order.forEach((el) => { if (el) sheetFnChips.prepend(el); });
+      }
+    }
+    const curEl = document.getElementById('sheetFnCur');
+    sheetFnSig.scrollLeft = curEl ? Math.max(0, curEl.offsetLeft - sheetFnSig.offsetLeft - 60) : 0;
+  }
+  function showFnListSelection() {
+    const { names, sel } = sheetFnList;
+    [...sheetFnChips.children].forEach((el, k) => el.classList.toggle('sel', k === sel));
+    const el = sheetFnChips.children[sel];
+    if (el) {
+      const left = el.offsetLeft - sheetFnChips.offsetLeft;
+      if (left < sheetFnChips.scrollLeft || left + el.offsetWidth > sheetFnChips.scrollLeft + sheetFnChips.clientWidth) sheetFnChips.scrollLeft = left - 8;
+    }
+    const n = names[sel];
+    sheetFnSig.textContent = `${n}：${SHEET_FN_HELP[n][2]}　例 ${SHEET_FN_HELP[n][3]}`;
+    sheetFnSig.scrollLeft = 0;
+  }
+  function insertIntoFormula(text, from, to) {
+    const input = sheetFormulaInput;
+    const a = text.indexOf('«');
+    const b = text.indexOf('»') - 1;
+    const clean = text.replace(/[«»]/g, '');
+    const start = from ?? input.selectionStart ?? input.value.length;
+    const end = to ?? input.selectionEnd ?? start;
+    input.value = input.value.slice(0, start) + clean + input.value.slice(end);
+    input.focus({ preventScroll: true });
+    if (a >= 0) input.setSelectionRange(start + a, start + b);
+    else input.setSelectionRange(start + clean.length, start + clean.length);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  function insertFnName(name) {
+    const text = name + '(' + (SHEET_FN_HELP[name][0] ? '' : ')');
+    if (sheetFnList) insertIntoFormula(text, sheetFnList.from, sheetFnList.to);
+    else insertIntoFormula(text);
+  }
+  ['pointerdown', 'mousedown'].forEach((t) => sheetFnHint.addEventListener(t, (e) => e.preventDefault()));
+  sheetFnChips.addEventListener('click', (e) => {
+    const b = e.target.closest('.sheet-fn-chip');
+    if (!b) return;
+    if (b.dataset.fn) insertFnName(b.dataset.fn);
+    else if (b.classList.contains('next')) {
+      // 「次へ」「閉じる」：選択中の仮の値（60 など）は残し、" " の中なら閉じ引用符の後ろに入れる
+      const input = sheetFormulaInput;
+      let at = input.selectionEnd ?? input.value.length;
+      let text = b.dataset.insert;
+      if (formulaCaretInfo(input.value, at).inString) {
+        const close = input.value.indexOf('"', at);
+        if (close >= 0) at = close + 1;
+        else { at = input.value.length; text = '"' + text; }
+      }
+      insertIntoFormula(text, at, at);
+    } else insertIntoFormula(b.dataset.insert);
+  });
+  // 候補の選択（↑↓で選び、Tabで入力）。Enter は従来どおり確定
+  sheetFormulaInput.addEventListener('keydown', (e) => {
+    if (!sheetFnList || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = sheetFnList.names.length;
+      sheetFnList.sel = (sheetFnList.sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      showFnListSelection();
+    } else if (e.key === 'Tab' && !e.shiftKey) {
+      e.preventDefault();
+      insertFnName(sheetFnList.names[sheetFnList.sel]);
+    }
+  });
+  let formulaHintKey = '';
+  document.addEventListener('selectionchange', () => {
+    if (document.activeElement !== sheetFormulaInput) return;
+    const key = sheetFormulaInput.selectionStart + ':' + sheetFormulaInput.value;
+    if (key !== formulaHintKey) { formulaHintKey = key; renderFormulaHint(); }
+  });
+  sheetFormulaInput.addEventListener('input', () => {
+    formulaHintKey = sheetFormulaInput.selectionStart + ':' + sheetFormulaInput.value;
+    renderFormulaHint();
+  });
+
   // 参照を入れる位置。関数編集中は常に何かしら返す（タップがセル編集に吸われない）。
   function formulaPickContext(input) {
     const value = input.value;
@@ -5800,9 +6533,17 @@ ${AI_ASK_PLACEHOLDER}
         return { start: tokenStart, end: tokenEnd, prefix: '' };
       }
     }
-    // 直前が演算子・開き括弧・カンマ等なら新規参照を挿入
-    if (/[=+\-*\/%<>,;:(\s]$/.test(before) || caret === 0) {
-      return { start: caret, end: caret, prefix: '' };
+    // 条件の文字列 ">=60" の中でセルを選んだら ">="&セル にする（文字列の中に番地を書いても効かないため）
+    const info = formulaCaretInfo(value, caret);
+    if (info.inString) {
+      const close = value.indexOf('"', info.stringAt + 1);
+      const end = close < 0 ? value.length : close + 1;
+      const op = value.slice(info.stringAt + 1).match(/^(>=|<=|<>|=|>|<)/);
+      if (op) return { start: info.stringAt, end, prefix: `"${op[0]}"&` };
+    }
+    // 直前が演算子・開き括弧・カンマ等なら新規参照を挿入（選択中の文字があれば置き換え）
+    if (/[=+\-*\/%<>,;:(\s&]$/.test(before) || caret === 0) {
+      return { start: caret, end: Math.max(caret, input.selectionEnd ?? caret), prefix: '' };
     }
     // 直前が ) や数値等（参照を入れられない位置）なら、Excel同様に
     // 入力を確定してタップしたセルを選択する
@@ -5925,8 +6666,21 @@ ${AI_ASK_PLACEHOLDER}
     }
     // カーソルが直前の参照に付いている場合は、その参照（ctx.start〜ctx.end）を置き換える（Excel同様）
     const end = ctx.prefix ? start : ctx.end;
+    // タッチ操作：2回目以降のタップは置き換えではなく、1回目に選んだセルからの範囲にする
+    let anchorR = r, anchorC = c;
+    if (sheetUxMode() === 'touch' && !ctx.prefix && ctx.end > ctx.start) {
+      const tok = input.value.slice(ctx.start, ctx.end);
+      if (!tok.includes('!')) {
+        if (formulaPick && formulaPick.input === input && formulaPick.start === ctx.start && formulaPick.end === ctx.end) {
+          anchorR = formulaPick.anchorR; anchorC = formulaPick.anchorC;
+        } else {
+          const m = tok.replace(/\$/g, '').match(/^([A-Za-z]+\d+)/);
+          if (m) { const p0 = sheetRefToRC(m[1]); anchorR = p0.r; anchorC = p0.c; }
+        }
+      }
+    }
     formulaPick = {
-      input, start, end, anchorR: r, anchorC: c,
+      input, start, end, anchorR, anchorC,
       endR: r, endC: c, dragging: true, lastX: e.clientX, lastY: e.clientY
     };
     applyFormulaPick(r, c);
@@ -6536,11 +7290,11 @@ ${AI_ASK_PLACEHOLDER}
   }
   // 選択範囲からフィルタ見出しの仕様を決める。
   // 1行×n列=部分行フィルタ（下を絞る）、n行×1列=部分列フィルタ（右を絞る）。
-  // 見出しタップ由来は軸ヒントが優先（列全体選択でも行を絞る、など）。
+  // 複数列・複数行を見出しから選んだときは軸ヒントに従う。
   function segSpecForRange() {
     const { r1, c1, r2, c2 } = sheetRange;
-    const axis = sheetRangeAxisHint ||
-      (c1 === c2 && r1 !== r2 ? 'col' : 'row');
+    // 1列だけの選択は、列見出しから選んだ場合も含めて必ず右方向（その列の全行に▶）
+    const axis = c1 === c2 && r1 !== r2 ? 'col' : (sheetRangeAxisHint || 'row');
     return axis === 'row'
       ? { axis, header: r1, from: c1, to: c2 }
       : { axis, header: c1, from: r1, to: r2 };
@@ -6589,10 +7343,33 @@ ${AI_ASK_PLACEHOLDER}
       showToast('フィルタ見出しを解除しました');
       return;
     }
+    // 以前の版で同じ1列に付いた下方向の見出しは、右方向へ置き換える
+    if (spec.axis === 'col') {
+      tab.sheetFilterSegments = tab.sheetFilterSegments.filter((seg) => !(seg.axis === 'row' &&
+        seg.header === spec.from && seg.from === spec.header && seg.to === spec.header));
+    }
     ensureSegHeader(spec);
     renderSheet();
     scheduleSave();
     segHeaderToast(spec);
+  }
+  // 範囲なしで「フィルター」：選択中の見出しセルだけに▼（下方向）。すでに見出しならその範囲を解除
+  function toggleSegFilterForCell() {
+    const { selR: r, selC: c } = sheet;
+    const tab = getActiveTab();
+    const at = sheetFilterSegments().findIndex((seg) => seg.axis === 'row'
+      ? seg.header === r && c >= seg.from && c <= seg.to
+      : seg.header === c && r >= seg.from && r <= seg.to);
+    if (at < 0 && String(sheet.rows[r][c] ?? '') === '') return false;
+    const spec = { axis: 'row', header: r, from: c, to: c };
+    if (at >= 0) tab.sheetFilterSegments.splice(at, 1);
+    else ensureSegHeader(spec);
+    renderSheet();
+    selectSheetCell(r, c, false);
+    scheduleSave();
+    if (at >= 0) showToast('フィルタ見出しを解除しました');
+    else segHeaderToast(spec);
+    return true;
   }
   // ▼／▶タップ：その列（行）だけのモーダル的プルダウン（検索ボックス＋チェックリスト）
   function openSegFilterPopover(segIdx, index, anchorBtn) {
@@ -7300,11 +8077,9 @@ ${AI_ASK_PLACEHOLDER}
 
   function getLineAndCol(text, pos) {
     const clamped = Math.max(0, Math.min(text.length, pos));
-    const lines = text.slice(0, clamped).split('\n');
-    return {
-      lineIdx: lines.length - 1,
-      col: lines[lines.length - 1].length
-    };
+    let lineIdx = 0, start = 0, i;
+    while ((i = text.indexOf('\n', start)) >= 0 && i < clamped) { lineIdx++; start = i + 1; }
+    return { lineIdx, col: clamped - start };
   }
 
   function getOffsetFromLineCol(text, targetLineIdx, targetCol) {
@@ -8499,6 +9274,7 @@ ${AI_ASK_PLACEHOLDER}
     } else {
       editor.scrollTop = targetTop;
     }
+    if (liteMode && document.activeElement === editor) revealSelectionNatively();
     lastScrollTop = editor.scrollTop;
     syncHighlightScroll();
     updateFastScrollbar();
@@ -9185,6 +9961,58 @@ ${AI_ASK_PLACEHOLDER}
     return tab;
   }
 
+  // 全角と半角が混ざった改行のない長い行は、ブラウザの入力欄が行の長さの2乗で遅くなる（100万文字で約10秒）
+  function longLineCost(text) {
+    let cost = 0, from = 0;
+    while (from < text.length) {
+      let to = text.indexOf('\n', from);
+      if (to < 0) to = text.length;
+      if (to - from >= LITE_LINE_CHARS && /[^\x00-\x7f]/.test(text.slice(from, to))) cost += ((to - from) / 1e6) ** 2 * 10;
+      from = to + 1;
+    }
+    return cost;
+  }
+  const LONG_LINE_LIMIT = 3; // 秒の目安
+  function breakLongLines(text, name) {
+    let last = 0; // 直前の改行の位置
+    let nl = text.indexOf('\n');
+    const far = (at) => {
+      while (nl >= 0 && nl < at) { last = nl; nl = text.indexOf('\n', nl + 1); }
+      return at - last > 2000;
+    };
+    if (/\.html?$/i.test(name)) {
+      // 終了タグの「>」の直前の改行は表示に影響しない。スクリプト・整形済みの中・コメントには触らない
+      return text.replace(/<(script|style|textarea|title)\b[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->|<\/[a-z][\w-]*>/gi, (m, block, at) => {
+        if (block || m.startsWith('<!--') || !far(at)) return m;
+        last = at;
+        return m.slice(0, -1) + '\n>';
+      });
+    }
+    if (/\.(txt|md|log)$/i.test(name)) {
+      return text.replace(/[。！？][」』）]*(?!\n)/g, (m, at) => {
+        if (!far(at)) return m;
+        last = at;
+        return m + '\n';
+      });
+    }
+    return text;
+  }
+  // 開いてよければ true。改行を入れた場合は未保存の印（●）が付く
+  async function prepareLongLines(tab) {
+    if (longLineCost(tab.content) < LONG_LINE_LIMIT) return true;
+    const fixed = breakLongLines(tab.content, tab.fileName);
+    if (longLineCost(fixed) >= LONG_LINE_LIMIT) return false;
+    const html = /\.html?$/i.test(tab.fileName);
+    const ok = await BookKit.dialog({
+      kind: 'confirmBox', title: '改行のない長い行があります',
+      text: `「${tab.title}」は1行がとても長く、このまま開くとブラウザが固まります。\n\n改行を入れて開きますか？\n` +
+        (html ? '終了タグの中（</p と > の間）に入れるので、ページの表示は変わりません。' : '「。」などの後に入れるので、本文に改行が増えます。') +
+        '\n元のファイルは、上書き保存するまで変わりません。'
+    });
+    if (ok) tab.content = fixed;
+    return !!ok;
+  }
+
   // File[]（ZIP含む）をタブとして開く。handleByFile: File -> handle
   async function openFiles(fileList, handleByFile) {
     const files = Array.from(fileList || []);
@@ -9230,6 +10058,11 @@ ${AI_ASK_PLACEHOLDER}
               continue;
             }
             const tab = openTextAsTab(entry.name, entry.bytes, null);
+            if (!await prepareLongLines(tab)) {
+              tabs = tabs.filter((t) => t !== tab);
+              skipped.push(base + '（改行のない行が長すぎます）');
+              continue;
+            }
             if (!firstOpenedId) firstOpenedId = tab.id;
             opened++;
           }
@@ -9247,6 +10080,12 @@ ${AI_ASK_PLACEHOLDER}
         } else {
           const handle = handleByFile ? handleByFile.get(file) : null;
           const tab = openTextAsTab(file.name, bytes, handle);
+          if (!await prepareLongLines(tab)) {
+            tabs = tabs.filter((t) => t !== tab);
+            fileHandles.delete(tab.id);
+            skipped.push(file.name + '（改行のない行が長すぎます）');
+            continue;
+          }
           if (!firstOpenedId) firstOpenedId = tab.id;
           opened++;
         }
@@ -9464,7 +10303,7 @@ ${AI_ASK_PLACEHOLDER}
     }
     statusLength.textContent = `${val.length}文字`;
 
-    const detected = detectLanguageAndExt(val);
+    const detected = detectLanguageAndExt(liteMode ? val.slice(0, 20000) : val);
     const activeTab = getActiveTab();
     const fileExt = activeTab && activeTab.fileName ? (activeTab.fileName.match(/\.([^.]+)$/) || [])[1] : null;
     statusLang.textContent = fileExt ? `.${fileExt}` : `推定 .${detected.ext}`;
@@ -10172,7 +11011,19 @@ ${AI_ASK_PLACEHOLDER}
     await loadHtmlAssets();
     updateMozcBadge();
 
+    const crashed = takeHeavyCrash();
+    if (crashed && needsLite(getActiveTab().content || '')) {
+      // 同じファイルでまた落ち続けないよう、別のタブから始める
+      const other = tabs.find((t) => !needsLite(t.content || ''));
+      if (other) activeTabId = other.id;
+      else {
+        const memo = createTabObject(`メモ ${tabCounter++}`, '');
+        tabs.push(memo);
+        activeTabId = memo.id;
+      }
+    }
     const active = getActiveTab();
+    if (active && needsLite(active.content || '')) markHeavyOpening(getTabDisplayTitle(active), active.content.length);
     if (active) {
       suppressScrollSelection = true;
       editor.value = active.content;
@@ -10192,6 +11043,13 @@ ${AI_ASK_PLACEHOLDER}
     applyVertical();
     lineGutter.classList.toggle('hidden', !showLineNumbers || isVertical);
     if (showLineNumbers) renderLineNumbers();
+    if (crashed) {
+      BookKit.dialog({
+        kind: 'msgBox', title: '前回、途中で終了しました',
+        text: `「${crashed.name}」（約${Math.round(crashed.size / 10000).toLocaleString()}万文字）を開いている途中で、ページが落ちました。` +
+          'この端末のメモリでは足りない可能性があります。\n\nファイルを分割するか、PCで開いてください。'
+      });
+    }
 
     if ('launchQueue' in window && window.launchQueue.setConsumer) {
       window.launchQueue.setConsumer(async (launchParams) => {

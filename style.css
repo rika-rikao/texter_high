@@ -1848,3 +1848,45 @@ body.macro-running .macro-btn.primary { opacity: .6; }
 .macro-rec-rel { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .macro-rec-stop { margin-left: auto; border-color: #e5484d !important; color: #e5484d; }
 body.macro-recording .sheet-rec-btn { background: #e5484d; border-color: #e5484d; color: #fff; }
+/* 関数入力ガイド：編集中だけツールバーの代わりに出す。2段・高さ固定なので、入力中にセルの位置が動かない */
+.sheet-fn-hint { display: none; flex: 0 0 auto; flex-direction: column; gap: 3px; padding: 4px 10px 5px;
+  background: var(--bg-secondary); border-bottom: 1px solid var(--border); position: relative; z-index: 5; }
+body.sheet-formula-picking .sheet-fn-hint { display: flex; }
+body.sheet-formula-picking .sheet-toolbar { display: none; }
+.sheet-fn-sig { height: 20px; line-height: 20px; font-size: 13px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; color: var(--text-secondary); }
+.sheet-fn-sig .name { color: var(--text-primary); }
+.sheet-fn-sig .cur { color: var(--accent); font-weight: 700; }
+.sheet-fn-sig .hint { color: var(--text-primary); margin-left: 8px; }
+.sheet-fn-sig .warn { color: var(--danger); }
+.sheet-fn-chips { display: flex; gap: 5px; height: 32px; overflow-x: auto; scrollbar-width: none; }
+.sheet-fn-sig::-webkit-scrollbar, .sheet-fn-chips::-webkit-scrollbar { display: none; }
+.sheet-fn-chip { flex: 0 0 auto; height: 32px; padding: 0 10px; font-size: 13px; white-space: nowrap; cursor: pointer;
+  background: var(--bg-tertiary); color: var(--text-primary); border: 1px solid var(--border); border-radius: 6px; }
+.sheet-fn-chip.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.sheet-fn-chip.next { background: transparent; border-color: var(--accent); color: var(--accent); }
+@media (max-width: 900px) { .sheet-fn-hint { padding-left: max(24px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); } }
+/* タブがはみ出したとき（PC）：両端に残り個数付きの移動ボタンと、続きがある側のぼかし */
+.tab-scroll-btn { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .tab-bar-wrapper.overflowing .tab-scroll-btn { display: block; flex: 0 0 auto; min-width: 46px; height: 100%; padding: 0 8px;
+    border: 0; background: var(--bg-tertiary); color: var(--accent); font-size: 13px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+  .tab-bar-wrapper.overflowing .tab-scroll-btn:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); }
+  .tab-bar-wrapper.overflowing .tab-scroll-btn:disabled { color: var(--text-secondary); opacity: .4; cursor: default; }
+  .overflowing .tab-bar.more-left { -webkit-mask-image: linear-gradient(to right, transparent, #000 36px); mask-image: linear-gradient(to right, transparent, #000 36px); }
+  .overflowing .tab-bar.more-right { -webkit-mask-image: linear-gradient(to left, transparent, #000 36px); mask-image: linear-gradient(to left, transparent, #000 36px); }
+  .overflowing .tab-bar.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
+}
+/* 色付け層のかたまり。折り返しなしでは最も長い行の幅に合わせ、入力欄と同じところまで横に動けるようにする */
+.editor-highlight.no-wrap > div { width: max-content; min-width: 100%; }
+/* 軽量モード：色付け層と行番号を止め、入力欄の文字をそのまま見せる */
+.lite-bar { position: absolute; top: 0; left: 0; right: 0; height: 28px; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  border: 0; border-bottom: 1px solid var(--accent); background: var(--bg-tertiary); color: var(--text-primary); font-size: 12px; text-align: left; cursor: pointer; }
+.lite-bar.hidden { display: none; }
+.lite-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lite-bar b { flex: none; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; background: var(--accent); color: var(--accent-text); }
+body.lite-mode .editor-wrapper { position: relative; padding-top: 28px; }
+body.lite-mode .editor-highlight, body.lite-mode .line-gutter { display: none; }
+body.lite-mode .editor-textarea { color: var(--text-primary); }
+body.lite-mode .editor-textarea::selection { color: var(--text-primary); }
+body.lite-mode .fast-scroll-track { top: 28px; height: auto; bottom: 0; }
