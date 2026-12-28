@@ -24,6 +24,20 @@
 .bk-dialog .bk-btns{display:flex;justify-content:flex-end;gap:8px;padding:0 16px 14px}
 .bk-dialog button{min-width:84px;padding:8px 14px;font-size:15px;border-radius:8px;border:1px solid #aaa;background:#fff;color:#222;cursor:pointer}
 .bk-dialog button.bk-primary{background:#2f6fde;border-color:#2f6fde;color:#fff}
+.bk-dialog button:disabled{opacity:.45;cursor:default}
+.bk-check{width:min(460px,100%);display:flex;flex-direction:column;overflow:hidden}
+.bk-check h3,.bk-check .bk-btns{flex:none}
+.bk-check .bk-body{white-space:normal;display:flex;flex-direction:column;gap:10px;min-height:0;flex:1}
+.bk-quick{display:flex;gap:8px;flex:none}
+.bk-dialog .bk-quick button{min-width:0;padding:5px 12px;font-size:13px}
+.bk-list{overflow:auto;min-height:88px;border:1px solid #ddd;border-radius:8px}
+.bk-row{display:flex;align-items:center;gap:10px;padding:8px 12px;min-height:44px;box-sizing:border-box;cursor:pointer}
+.bk-row+.bk-row{border-top:1px solid #eee}
+.bk-row span{min-width:0;overflow-wrap:anywhere;line-height:1.35}
+.bk-row small{display:block;color:#666;font-size:12px}
+.bk-dialog .bk-row input{width:20px;height:20px;margin:0;padding:0;flex:none;accent-color:#2f6fde}
+.bk-name{flex:none;font-size:13px;color:#555}
+.bk-dialog .bk-name input{margin-top:4px}
 .bk-dialog.bk-wide{width:min(760px,100%);max-width:min(760px,100%);height:min(760px,100%);display:flex;flex-direction:column}
 .bk-dialog.bk-wide .bk-body{flex:1;display:flex;flex-direction:column;gap:8px;min-height:0;white-space:normal}
 .bk-dialog textarea{flex:1;min-height:220px;width:100%;box-sizing:border-box;resize:none;padding:10px;border:1px solid #bbb;border-radius:8px;
@@ -88,6 +102,80 @@
       document.body.appendChild(ov);
       (input || ok).focus();
       if (input) input.select();
+    });
+  };
+
+  // チェックボックスの一覧から選ぶダイアログ（xlsx出力のタブ選択）
+  // opts: { title, items:[{label,note}], state():[{checked,locked,note}], toggle(i,on), nameLabel, name, okText } → Promise<名前|null>
+  BookKit.checkDialog = function (opts) {
+    injectCss();
+    return new Promise((resolve) => {
+      const make = (tag, cls, text) => {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text) e.textContent = text;
+        if (tag === 'button') e.type = 'button';
+        return e;
+      };
+      const ov = make('div', 'bk-overlay');
+      const box = make('div', 'bk-dialog bk-check');
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      const body = make('div', 'bk-body');
+      const quick = make('div', 'bk-quick');
+      const all = make('button', '', 'すべて選択');
+      const none = make('button', '', 'すべて外す');
+      quick.append(all, none);
+      const listEl = make('div', 'bk-list');
+      const rows = opts.items.map((item, i) => {
+        const row = make('label', 'bk-row');
+        const cb = make('input');
+        cb.type = 'checkbox';
+        const note = make('small');
+        const text = make('span', '', item.label);
+        text.appendChild(note);
+        row.append(cb, text);
+        cb.onchange = () => { opts.toggle(i, cb.checked); draw(); };
+        listEl.appendChild(row);
+        return { cb, note, item };
+      });
+      const nameRow = make('label', 'bk-name', opts.nameLabel);
+      const name = make('input');
+      name.value = opts.name;
+      nameRow.appendChild(name);
+      const btns = make('div', 'bk-btns');
+      const cancel = make('button', '', 'キャンセル');
+      const ok = make('button', 'bk-primary');
+      btns.append(cancel, ok);
+      const draw = () => {
+        const st = opts.state();
+        rows.forEach((r, i) => {
+          r.cb.checked = st[i].checked;
+          r.cb.disabled = st[i].locked;
+          r.note.textContent = st[i].note || r.item.note || '';
+        });
+        const n = st.filter((x) => x.checked).length;
+        ok.textContent = `${opts.okText}（${n}）`;
+        ok.disabled = n === 0;
+      };
+      const setAll = (on) => { rows.forEach((_, i) => opts.toggle(i, on)); draw(); };
+      all.onclick = () => setAll(true);
+      none.onclick = () => setAll(false);
+      const finish = (v) => { ov.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+      cancel.onclick = () => finish(null);
+      ok.onclick = () => finish(name.value);
+      const onKey = (e) => {
+        if (e.isComposing) return;
+        if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+        else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); ok.click(); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      body.append(quick, listEl, nameRow);
+      box.append(make('h3', '', opts.title), body, btns);
+      ov.appendChild(box);
+      document.body.appendChild(ov);
+      draw();
+      ok.focus();
     });
   };
 

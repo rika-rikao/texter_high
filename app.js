@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-27e';
+  const APP_VERSION = '2026-12-28a';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -3071,7 +3071,7 @@
     let res;
     try {
       res = await BookKit.runMacro({
-        workerURL: 'macro-runtime.js?v=20261227e',
+        workerURL: 'macro-runtime.js?v=20261228a',
         engineSrc: sheetEngineSource(),
         book: { sheets: macroSheetSnapshot(ctx), activeId: ctx.base ? ctx.base.id : null, selection: macroSelection(ctx) },
         modules,
@@ -3605,7 +3605,7 @@ log(...) / console.log(...) … この欄に表示
     let appHtml = null;
     try {
       const [tpl, runtime, kit] = await Promise.all(['book-app.html', 'macro-runtime.js', 'book-kit.js']
-        .map((u) => fetch(u + '?v=20261227e').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
+        .map((u) => fetch(u + '?v=20261228a').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
       appHtml = BookKit.buildAppHtml(tpl, appData, { engine: sheetEngineSource(), runtime, kit });
     } catch (e) {
       showToast('単体版（index.html）を作れませんでした。表とマクロだけ書き出します');
@@ -4166,7 +4166,9 @@ ${AI_ASK_PLACEHOLDER}
     const dir = cur && cur.fileName ? cur.fileName.slice(0, cur.fileName.lastIndexOf('/') + 1) : '';
     return hits.find((t) => (t.fileName || '').startsWith(dir) && !(t.fileName || '').slice(dir.length).includes('/')) || hits[0];
   }
+  let exportRowsCache = null; // xlsx出力中だけ使う（他タブ参照のたびに解析し直さない）
   function sheetRowsForTab(tab) {
+    if (exportRowsCache && exportRowsCache.has(tab.id)) return exportRowsCache.get(tab.id);
     if (sheet && sheet.tabId === tab.id) return sheet.rows;
     const text = tab.id === activeTabId ? editor.value : tab.content;
     const delim = sheetDelimiterForTab(tab) || guessDelimiter(text);
@@ -4341,7 +4343,8 @@ ${AI_ASK_PLACEHOLDER}
       } else {
         const rest = src.slice(i);
         let m = rest.match(/^[0-9]*\.?[0-9]+/);
-        if (m) {
+        // 「4月!B4」のように数字で始まるタブ名は数値として読まない（!= は比較）
+        if (m && !/^[0-9][^\s!(),:+\-*/^&=<>;"']*!(?!=)/.test(rest)) {
           i += m[0].length;
           v = Number(m[0]);
         } else if ((m = rest.match(/^(TRUE|FALSE)\b/i)) && !/^\s*\(/.test(rest.slice(m[0].length))) {
@@ -9635,7 +9638,11 @@ ${AI_ASK_PLACEHOLDER}
       .replace(/\b(UNIQUE|SORT|TRANSPOSE|XLOOKUP|TEXTJOIN|IFS|MAXIFS|MINIFS)\s*\(/gi,
         '_xlfn.$1(');
   }
-  function buildXlsxSheetXml(rows, tab) {
+  function buildXlsxSheetXml(rows, tab, nameOf, isActive) {
+    const excelRef = (name) => {
+      const t = resolveTabBySheetName(name);
+      return t && nameOf.has(t) ? `'${nameOf.get(t).replace(/'/g, "''")}'!` : null;
+    };
     const cols = Math.max(1, ...rows.map((r) => r.length));
     let colsXml = '<cols>';
     for (let c = 0; c < cols; c++) {
@@ -9644,7 +9651,7 @@ ${AI_ASK_PLACEHOLDER}
     }
     colsXml += '</cols>';
     const freeze = (tab && tab.sheetFreeze) || { rows: 0, cols: 0 };
-    let viewXml = '<sheetViews><sheetView workbookViewId="0">';
+    let viewXml = `<sheetViews><sheetView${isActive ? ' tabSelected="1"' : ''} workbookViewId="0">`;
     if (freeze.rows > 0 || freeze.cols > 0) {
       const topLeft = colName(freeze.cols) + (freeze.rows + 1);
       const pane = freeze.rows > 0 && freeze.cols > 0 ? 'bottomRight'
@@ -9668,7 +9675,7 @@ ${AI_ASK_PLACEHOLDER}
         if (isSheetFormulaText(value)) {
           const display = sheet && sheet.tabId === (tab && tab.id)
             ? sheetDisplayValue(r, c) : '';
-          const f = `<f>${xmlEscape(xlsxFormulaText(value))}</f>`;
+          const f = `<f>${xmlEscape(mapSheetRefs(xlsxFormulaText(value), excelRef))}</f>`;
           if (display !== '' && numRe.test(String(display).trim())) {
             cells += `<c r="${ref}"${wrap}>${f}<v>${String(display).trim()}</v></c>`;
           } else if (display !== '' && !String(display).startsWith('#')) {
@@ -9691,54 +9698,67 @@ ${AI_ASK_PLACEHOLDER}
       viewXml +
       `<sheetFormatPr defaultRowHeight="15"/>${colsXml}<sheetData>${rowsXml}</sheetData></worksheet>`;
   }
-  async function buildXlsxBlob(tab, contentText) {
-    const rowsFor = (t, textOverride) => {
-      if (sheet && sheet.tabId === t.id && textOverride === undefined) {
-        return trimmedSheetRows(sheet.rows);
-      }
-      const text = textOverride !== undefined ? textOverride
-        : t.id === activeTabId ? editor.value : t.content;
-      const delim = sheetDelimiterForTab(t) || guessDelimiter(text);
-      const parsed = parseDelimited(text, delim).rows;
-      const cols = Math.max(1, ...parsed.map((r) => r.length));
-      parsed.forEach((r) => { while (r.length < cols) r.push(''); });
-      return parsed;
-    };
-    const mainRows = rowsFor(tab, contentText);
-    // 他タブ参照されているタブもシートとして同梱する
-    const sheetTabs = [{ tab, rows: mainRows }];
-    const seenTabIds = new Set([tab.id]);
-    const queue = [mainRows];
-    while (queue.length) {
-      const rows = queue.shift();
-      rows.flat().forEach((cell) => {
-        if (!isSheetFormulaText(cell)) return;
-        const re = /'((?:[^']|'')+)'!|([^\s!(),:+\-*/^&=<>;"']+)!/g;
-        let m;
-        while ((m = re.exec(cell)) !== null) {
-          const refTab = resolveTabBySheetName((m[1] || m[2]).replace(/''/g, "'"));
-          if (refTab && !seenTabIds.has(refTab.id)) {
-            seenTabIds.add(refTab.id);
-            const refRows = rowsFor(refTab);
-            sheetTabs.push({ tab: refTab, rows: refRows });
-            queue.push(refRows);
-          }
-        }
+  // 数式の中のシート参照を順に渡す（文字列の中は対象外）。fn が文字列を返したら置き換える
+  function mapSheetRefs(formula, fn) {
+    return formula.split(/("(?:[^"]|"")*")/).map((part, i) => i % 2 ? part
+      : part.replace(/'((?:[^']|'')+)'!|([^\s!(),:+\-*/^&=<>;"']+)!/g, (m, q, plain) =>
+        fn((q || plain).replace(/''/g, "'")) ?? m)).join('');
+  }
+  // そのタブを開いているのと同じ状態で計算・参照の解決をする
+  function withSheetOf(tab, rows, fn) {
+    if (sheet && sheet.tabId === tab.id) return fn();
+    const prev = sheet;
+    sheet = { tabId: tab.id, delim: sheetDelimiterForTab(tab) || ',', rows,
+      cols: Math.max(1, ...rows.map((r) => r.length)), selR: 0, selC: 0, trailingNewline: false };
+    try { return fn(); } finally { sheet = prev; }
+  }
+  function referencedTabs(tab) {
+    const out = new Set();
+    const rows = sheetRowsForTab(tab);
+    withSheetOf(tab, rows, () => rows.forEach((row) => row.forEach((cell) => {
+      if (!cell || !cell.includes('!') || !isSheetFormulaText(cell)) return;
+      mapSheetRefs(cell, (name) => {
+        const t = resolveTabBySheetName(name);
+        if (t && t !== tab) out.add(t);
       });
-    }
-    const usedNames = new Set();
+    })));
+    return out;
+  }
+  // 選んだタブと、そこから参照されているタブ（参照先の参照先も）
+  function withReferencedTabs(selected, refsOf = referencedTabs) {
+    const all = new Set(selected);
+    all.forEach((t) => refsOf(t).forEach((r) => all.add(r))); // 途中で増えた分も順に回る
+    return all;
+  }
+  function assignXlsxSheetNames(sheetTabs) {
+    const used = new Set(['history']); // Excelの予約名。大文字小文字は区別されない
     sheetTabs.forEach((entry, idx) => {
-      const base = (entry.tab.fileName || entry.tab.title || 'sheet')
-        .replace(/\.[^.]+$/, '').replace(/[\[\]:*?/\\]/g, ' ').trim() || 'Sheet' + (idx + 1);
+      const base = sheetNameOf(entry.tab).replace(/[\[\]:*?/\\]/g, ' ').replace(/^[\s']+|[\s']+$/g, '') || 'Sheet' + (idx + 1);
       let name = base.slice(0, 31);
       let n = 2;
-      while (usedNames.has(name)) {
+      while (used.has(name.toLowerCase())) {
         const suffix = ' (' + n++ + ')';
         name = base.slice(0, 31 - suffix.length) + suffix;
       }
-      usedNames.add(name);
+      used.add(name.toLowerCase());
       entry.sheetName = name;
     });
+  }
+  // selected: 出力するタブ（1つでも配列でもよい）。参照先は自動で加わり、シートはタブの並び順になる
+  async function buildXlsxBlob(selected) {
+    const picked = [].concat(selected);
+    const included = withReferencedTabs(picked);
+    const sheetTabs = tabs.filter((t) => included.has(t))
+      .map((t) => ({ tab: t, rows: trimmedSheetRows(sheetRowsForTab(t)) }));
+    assignXlsxSheetNames(sheetTabs);
+    const nameOf = new Map(sheetTabs.map((e) => [e.tab, e.sheetName]));
+    const activeIdx = Math.max(0, sheetTabs.findIndex((e) => e.tab === (picked.find((t) => t.id === activeTabId) || picked[0])));
+    exportRowsCache = new Map(sheetTabs.map((e) => [e.tab.id, e.rows]));
+    try {
+      sheetTabs.forEach((e, idx) => {
+        e.xml = withSheetOf(e.tab, e.rows, () => buildXlsxSheetXml(e.rows, e.tab, nameOf, idx === activeIdx));
+      });
+    } finally { exportRowsCache = null; }
     const overrides = sheetTabs.map((_, idx) =>
       `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
     ).join('');
@@ -9768,7 +9788,7 @@ ${AI_ASK_PLACEHOLDER}
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-        `<sheets>${sheetsXml}</sheets>` +
+        `<bookViews><workbookView activeTab="${activeIdx}"/></bookViews><sheets>${sheetsXml}</sheets>` +
         '<calcPr fullCalcOnLoad="1"/></workbook>' },
       { name: 'xl/_rels/workbook.xml.rels', content:
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -9792,7 +9812,7 @@ ${AI_ASK_PLACEHOLDER}
         '</styleSheet>' },
       ...sheetTabs.map((entry, idx) => ({
         name: `xl/worksheets/sheet${idx + 1}.xml`,
-        content: buildXlsxSheetXml(entry.rows, entry.tab)
+        content: entry.xml
       }))
     ];
     const blob = await createZipBlob(files);
@@ -9806,11 +9826,45 @@ ${AI_ASK_PLACEHOLDER}
     if (sheetFormulaEdit) commitFormulaEdit(false);
     const inline = sheetTable.querySelector('.sheet-cell-input');
     if (inline) inline.blur();
-    const baseName = (tab.fileName || tab.title || 'sheet')
-      .replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_') || 'sheet';
-    const fname = filenameOverride || (baseName + '.xlsx');
-    triggerDownload(await buildXlsxBlob(tab), fname);
-    showToast(`「${fname}」を出力しました`);
+    let fname = filenameOverride || ((sheetNameOf(tab) || 'sheet').replace(/[\\/:*?"<>|]/g, '_') + '.xlsx');
+    let selected = [tab];
+    const list = tabs.filter((t) => t === tab || isSheetTab(t));
+    if (list.length > 1) {
+      const picked = await pickXlsxTabs(list, tab, fname);
+      if (!picked) return false;
+      selected = picked.tabs;
+      fname = picked.filename;
+    }
+    triggerDownload(await buildXlsxBlob(selected), fname);
+    const count = withReferencedTabs(selected).size;
+    showToast(`「${fname}」を出力しました` + (count > 1 ? `（${count}シート）` : ''));
+    return true;
+  }
+  // どの表を1つのxlsxにまとめるか。最初は開いているタブ（と参照先）だけ
+  function pickXlsxTabs(list, current, defaultName) {
+    const cache = new Map();
+    const refsOf = (t) => { if (!cache.has(t)) cache.set(t, referencedTabs(t)); return cache.get(t); };
+    const chosen = new Set([current]);
+    withReferencedTabs([current], refsOf).forEach((t) => { if (!list.includes(t)) list.push(t); });
+    list.sort((a, b) => tabs.indexOf(a) - tabs.indexOf(b));
+    return BookKit.checkDialog({
+      title: 'xlsx出力：シートにするタブ',
+      items: list.map((t) => ({ label: tabPath(t) || getTabDisplayTitle(t), note: t === current ? '開いているタブ' : '' })),
+      state: () => {
+        const all = withReferencedTabs(chosen, refsOf);
+        return list.map((t) => {
+          const needed = withReferencedTabs([...chosen].filter((x) => x !== t), refsOf).has(t);
+          return { checked: all.has(t), locked: needed, note: needed ? '数式で参照されているため一緒に出力' : '' };
+        });
+      },
+      toggle: (i, on) => { if (on) chosen.add(list[i]); else chosen.delete(list[i]); },
+      nameLabel: 'ファイル名', name: defaultName, okText: '出力'
+    }).then((name) => {
+      if (name === null) return null;
+      let filename = name.trim().replace(/[\\/:*?"<>|]/g, '_') || defaultName;
+      if (!/\.xlsx$/i.test(filename)) filename += '.xlsx';
+      return { tabs: [...chosen], filename };
+    });
   }
 
 
@@ -10690,7 +10744,7 @@ ${AI_ASK_PLACEHOLDER}
     const tab = getActiveTab();
     if (/\.xlsx$/i.test(fname)) {
       // xlsxは別形式での出力。タブのファイル名や未保存状態は変えない
-      await exportSheetXlsx(fname);
+      if (!await exportSheetXlsx(fname)) return;
       saveModal.classList.add('hidden');
       return;
     }
@@ -10749,8 +10803,7 @@ ${AI_ASK_PLACEHOLDER}
 
     for (const f of files) {
       if (f.tab && /\.xlsx$/i.test(f.name)) {
-        const blob = await buildXlsxBlob(f.tab,
-          f.tab.id === activeTabId ? undefined : f.content);
+        const blob = await buildXlsxBlob(f.tab);
         f.contentBytes = new Uint8Array(await blob.arrayBuffer());
       }
     }
