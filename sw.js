@@ -1,4 +1,34 @@
-const CACHE_NAME = 'clipage-20261228a';
+const CACHE_NAME = 'clipage-20270101a';
+// Python 本体とライブラリ（大きいので、アプリを更新しても消さずに使い回す）
+const PY_CACHE = 'clipage-python-314.0.8';
+const isPyFile = (url) => (url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('/pyodide')) ||
+  url.hostname === 'files.pythonhosted.org' || url.hostname === 'pypi.org';
+
+// Python の input()：Worker が同期通信で待ち、本体からの返事をここで渡す
+const pyAnswers = new Map();
+const pyWaiters = new Map();
+self.addEventListener('message', (event) => {
+  const d = event.data;
+  if (!d || d.type !== 'py-input') return;
+  const w = pyWaiters.get(d.id);
+  if (w) w(d.value); else pyAnswers.set(d.id, d.value);
+});
+function waitPyInput(id) {
+  const reply = (value) => {
+    pyWaiters.delete(id);
+    pyAnswers.delete(id);
+    return new Response(JSON.stringify(value), { headers: { 'x-clipage-input': '1' } });
+  };
+  if (pyAnswers.has(id)) return reply(pyAnswers.get(id));
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pyWaiters.delete(id);
+      resolve(new Response(null, { status: 204, headers: { 'x-clipage-input': '1' } })); // まだ。もう一度待つ
+    }, 10000);
+    pyWaiters.set(id, (v) => { clearTimeout(timer); resolve(reply(v)); });
+  });
+}
+
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +37,7 @@ const ASSETS = [
   './htmled.html',
   './book-kit.js',
   './macro-runtime.js',
+  './py-runner.js',
   './book-app.html',
   './manifest.json',
   './icon-192.png',
@@ -26,7 +57,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys.filter((key) => key !== CACHE_NAME && key !== PY_CACHE).map((key) => caches.delete(key))
       )
     )
   );
@@ -94,11 +125,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (event.request.method !== 'GET') return;
+  if (url.pathname.endsWith('/__py_input__')) {
+    event.respondWith(waitPyInput(url.searchParams.get('id')));
+    return;
+  }
+  if (isPyFile(url)) {
+    event.respondWith(caches.open(PY_CACHE).then(async (cache) => {
+      const hit = await cache.match(event.request);
+      if (hit) return hit;
+      const res = await fetch(event.request);
+      if (res.status === 200) event.waitUntil(cache.put(event.request, res.clone()).catch(() => {}));
+      return res;
+    }));
+    return;
+  }
 
   // 本体ファイルはネットワーク優先（2.5秒でキャッシュへフォールバック）。
   // 以前はキャッシュ優先だったため、差し替え直後の1回目の起動が旧版になり、
   // 「修正が効いていない」ように見えることがあった。オフライン時はキャッシュで起動する。
-  const CORE = ['/', '/index.html', '/app.js', '/style.css', '/manifest.json', '/htmled.html', '/book-kit.js', '/macro-runtime.js', '/book-app.html'];
+  const CORE = ['/', '/index.html', '/app.js', '/style.css', '/manifest.json', '/htmled.html', '/book-kit.js', '/macro-runtime.js', '/py-runner.js', '/book-app.html'];
   const isCore = url.origin === self.location.origin &&
     CORE.some((p) => url.pathname === p || url.pathname.endsWith(p));
 

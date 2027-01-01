@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '2026-12-28a';
+  const APP_VERSION = '2027-01-01a';
 
   // メニューバー／ツールバーを常時上部に固定する土台：
   // 仮想キーボードで visual viewport が縮んでもアプリ枠をそれに合わせ、ページ自体はスクロールさせない
@@ -3071,7 +3071,7 @@
     let res;
     try {
       res = await BookKit.runMacro({
-        workerURL: 'macro-runtime.js?v=20261228a',
+        workerURL: 'macro-runtime.js?v=20270101a',
         engineSrc: sheetEngineSource(),
         book: { sheets: macroSheetSnapshot(ctx), activeId: ctx.base ? ctx.base.id : null, selection: macroSelection(ctx) },
         modules,
@@ -3605,7 +3605,7 @@ log(...) / console.log(...) … この欄に表示
     let appHtml = null;
     try {
       const [tpl, runtime, kit] = await Promise.all(['book-app.html', 'macro-runtime.js', 'book-kit.js']
-        .map((u) => fetch(u + '?v=20261228a').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
+        .map((u) => fetch(u + '?v=20270101a').then((r) => { if (!r.ok) throw new Error(u); return r.text(); })));
       appHtml = BookKit.buildAppHtml(tpl, appData, { engine: sheetEngineSource(), runtime, kit });
     } catch (e) {
       showToast('単体版（index.html）を作れませんでした。表とマクロだけ書き出します');
@@ -9869,6 +9869,309 @@ ${AI_ASK_PLACEHOLDER}
 
 
   // ==========================================
+  // 12.4 Python 実行（.py タブ。端末のブラウザ内で動く。実体は py-runner.js）
+  // ==========================================
+  const PY_FONT_URL = 'https://files.pythonhosted.org/packages/32/d8/7c0487747902ced21faf4cc6f9cfd8467a845261908dbdaf9e256faa9119/matplotlib_fontja-1.1.0-py2.py3-none-any.whl'; // matplotlib の日本語表示用（IPAexゴシック）
+  const PY_IDLE_MS = 5 * 60 * 1000;
+  const pyBar = document.getElementById('pyBar');
+  const pyRunBtn = document.getElementById('pyRun');
+  const pyStatus = document.getElementById('pyStatus');
+  const pyTools = document.getElementById('pyTools');
+  const pyResult = document.getElementById('pyResult');
+  const pyOut = document.getElementById('pyOut');
+  const pyInputRow = document.getElementById('pyInputRow');
+  const pyInput = document.getElementById('pyInput');
+  let pyWorker = null;
+  let pyRunning = false;
+  let pyOpen = false;       // 結果欄を開いているか
+  let pyTabId = null;       // 実行した（拡張子が .py でない場合もある）タブ
+  let pyPaths = new Map();  // Python に渡したパス -> タブid
+  let pyInputId = null;
+  let pyTick = null;
+  let pyIdle = null;
+  let pyOutLen = 0;
+  let pyUrls = [];
+
+  function isPyTab(t) {
+    return !!t && /\.py$/i.test(tabPath(t) || t.title || '') && !isMacroTab(t);
+  }
+  function syncPyBar() {
+    const tab = getActiveTab();
+    const show = !!tab && (isPyTab(tab) || (pyOpen && tab.id === pyTabId)) && !editorWrapper.classList.contains('hidden');
+    pyBar.classList.toggle('hidden', !show);
+    pyResult.classList.toggle('hidden', !show || !pyOpen);
+    pyTools.classList.toggle('hidden', !pyOpen);
+  }
+  function pyAppend(node) {
+    const follow = pyOut.scrollHeight - pyOut.scrollTop - pyOut.clientHeight < 40;
+    pyOut.appendChild(node);
+    pyOutLen += node.textContent.length;
+    while (pyOutLen > 300000 && pyOut.childNodes.length > 1) {
+      pyOutLen -= pyOut.firstChild.textContent.length;
+      pyOut.firstChild.remove();
+    }
+    if (follow) pyOut.scrollTop = pyOut.scrollHeight;
+  }
+  function pyPrint(kind, text) {
+    const last = pyOut.lastChild;
+    const span = document.createElement('span');
+    span.className = kind;
+    if (kind === 'err') {
+      // エラーの場所（File "…", line N）は押すとその行へ移動
+      let at = 0;
+      text = text.replace(/\/work\//g, '');
+      text.replace(/File "([^"]+)", line (\d+)/g, (m, path, line, idx) => {
+        if (!pyPaths.has(path)) return m;
+        span.append(text.slice(at, idx));
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = m;
+        b.onclick = () => {
+          const id = pyPaths.get(path);
+          if (!tabs.some((t) => t.id === id)) return;
+          if (id !== activeTabId) switchTab(id);
+          jumpToLine(Number(line));
+        };
+        span.append(b);
+        at = idx + m.length;
+        return m;
+      });
+      span.append(text.slice(at));
+    } else if (last && last.className === kind && last.childNodes.length === 1 && last.textContent.length < 20000) {
+      const follow = pyOut.scrollHeight - pyOut.scrollTop - pyOut.clientHeight < 40;
+      last.firstChild.appendData(text);
+      pyOutLen += text.length;
+      if (follow) pyOut.scrollTop = pyOut.scrollHeight;
+      return;
+    } else {
+      span.textContent = text;
+    }
+    pyAppend(span);
+  }
+  function pyUrl(bytes, type) {
+    const u = URL.createObjectURL(new Blob([bytes], { type: type || 'application/octet-stream' }));
+    pyUrls.push(u);
+    return u;
+  }
+  function pyImage(bytes, name, type) {
+    const img = document.createElement('img');
+    img.alt = name;
+    img.onload = () => { pyOut.scrollTop = pyOut.scrollHeight; };
+    img.src = pyUrl(bytes, type || 'image/png');
+    const a = document.createElement('a');
+    a.href = img.src;
+    a.download = name;
+    a.textContent = `${name} を保存`;
+    const box = document.createElement('div');
+    box.append(img, a);
+    pyAppend(box);
+  }
+  function pyClearOut() {
+    pyOut.textContent = '';
+    pyOutLen = 0;
+    pyUrls.forEach((u) => URL.revokeObjectURL(u));
+    pyUrls = [];
+  }
+  function pyAskInput(id) {
+    pyInputId = id;
+    pyInputRow.classList.toggle('hidden', !id);
+    if (!id) return;
+    pyInput.value = '';
+    if (getActiveTab().id === pyTabId) pyInput.focus();
+    else showToast('Python が入力を待っています');
+  }
+  function pyStopWorker() {
+    clearTimeout(pyIdle);
+    clearInterval(pyTick);
+    if (pyWorker) pyWorker.terminate();
+    pyWorker = null;
+    pyRunning = false;
+    pyAskInput(null);
+    pyRunBtn.textContent = '▶ 実行';
+    pyRunBtn.classList.remove('running');
+  }
+  function pyFinish(text) {
+    pyRunning = false;
+    clearInterval(pyTick);
+    pyAskInput(null);
+    pyRunBtn.textContent = '▶ 実行';
+    pyRunBtn.classList.remove('running');
+    pyStatus.textContent = text;
+    // 続けて実行しやすいよう少し残し、使わなければメモリを空ける
+    clearTimeout(pyIdle);
+    pyIdle = setTimeout(() => { if (!pyRunning) pyStopWorker(); }, PY_IDLE_MS);
+  }
+  // タブの名前を Python から見えるパスにする
+  function pyPathFor(tab) {
+    return (tabPath(tab) || tab.title || 'untitled').split('/').filter((p) => p && p !== '.' && p !== '..').join('/') || 'untitled';
+  }
+  async function runPython() {
+    if (pyRunning) return;
+    const tab = getActiveTab();
+    if (!tab) return;
+    if (editorWrapper.classList.contains('hidden')) { showToast('Python のコードのタブをテキスト表示にして実行してください'); return; }
+    if (isMacroTab(tab)) { openMacroModal(); return; }
+    if (tab.pyUntrusted) {
+      const ok = await BookKit.dialog({
+        kind: 'confirmBox', title: 'Python の実行',
+        text: `「${getTabDisplayTitle(tab)}」を実行します。\n\n人からもらったコードは、中身を確かめてから実行してください。開いているタブの内容を読み書きでき、通信もできます。`
+      });
+      if (!ok || getActiveTab() !== tab) return;
+      delete tab.pyUntrusted;
+    }
+    tab.content = editor.value;
+    const enc = new TextEncoder();
+    const files = [];
+    pyPaths = new Map();
+    const add = (t, path) => {
+      if (pyPaths.has(path)) return;
+      pyPaths.set(path, t.id);
+      files.push({ path, bytes: enc.encode(tabContent(t)) });
+    };
+    let entry = pyPathFor(tab);
+    if (!/\.py$/i.test(entry)) entry += '.py';
+    add(tab, entry);
+    tabs.forEach((t) => { if (t !== tab) add(t, pyPathFor(t)); });
+    // 画像など。多いときはコードに名前が出てくるものだけ渡す
+    let total = 0;
+    htmlAssets.forEach((b) => { total += b.length; });
+    htmlAssets.forEach((b, p) => {
+      if (pyPaths.has(p)) return;
+      if (total > 20 * 1024 * 1024 && !editor.value.includes(p.split('/').pop())) return;
+      files.push({ path: p, bytes: b.slice() });
+    });
+
+    pyClearOut();
+    pyOpen = true;
+    pyTabId = tab.id;
+    pyRunning = true;
+    clearTimeout(pyIdle);
+    pyRunBtn.textContent = '■ 停止';
+    pyRunBtn.classList.add('running');
+    pyStatus.textContent = '準備中…';
+    syncPyBar();
+    if (matchMedia('(pointer: coarse)').matches) editor.blur(); // キーボードを閉じて結果を見せる
+    if (!pyWorker) {
+      const w = new Worker('./py-runner.js', { type: 'module' });
+      pyWorker = w;
+      w.onmessage = (ev) => { if (pyWorker === w) onPyMessage(ev.data); };
+      w.onerror = (e) => {
+        if (pyWorker !== w) return;
+        e.preventDefault();
+        pyStopWorker();
+        pyPrint('err', `\n実行環境が止まりました${e.message ? '：' + e.message : '（メモリ不足の可能性があります）'}\n`);
+        pyStatus.textContent = 'エラー';
+      };
+    }
+    pyWorker.postMessage({
+      type: 'run', files, entry, fontURL: PY_FONT_URL, pyodideURL: BookKit.PYODIDE_URL,
+      packageURL: BookKit.PYODIDE_URL.replace('/npm/pyodide@', '/pyodide/v') + 'full/'
+    }, files.map((f) => f.bytes.buffer));
+  }
+  async function onPyMessage(m) {
+    if (m.type === 'out') pyPrint(m.kind, m.text);
+    else if (m.type === 'status') { if (m.text) pyStatus.textContent = m.text; }
+    else if (m.type === 'image') pyImage(m.bytes, `グラフ${pyOut.querySelectorAll('img').length + 1}.png`);
+    else if (m.type === 'input') pyAskInput(m.id);
+    else if (m.type === 'inputEnd') pyAskInput(null);
+    else if (m.type === 'start') {
+      const t0 = Date.now();
+      pyStatus.textContent = '実行中…';
+      clearInterval(pyTick);
+      pyTick = setInterval(() => { pyStatus.textContent = (pyInputId ? '入力待ち…' : '実行中…') + Math.round((Date.now() - t0) / 1000) + '秒'; }, 1000);
+    } else if (m.type === 'ask') {
+      const w = pyWorker;
+      const value = await BookKit.dialog({
+        kind: 'confirmBox', title: 'ライブラリの追加',
+        text: `次のライブラリを PyPI（Python の公式配布所）から読み込みますか？\n\n${m.packages.join('\n')}\n\n名前の打ち間違いだと、別のものが入ることがあります。`
+      });
+      if (pyWorker === w && w) w.postMessage({ type: 'answer', value });
+    } else if (m.type === 'done') {
+      if (m.error) pyPrint('err', '\n' + m.error + '\n');
+      if (!m.ok && m.fatal) pyStopWorker();
+      pyFinish(m.fatal ? '実行できませんでした' : `${m.ok ? '終了' : 'エラーで終了'}（${m.ms < 1000 ? Math.round(m.ms) + 'ミリ秒' : (m.ms / 1000).toFixed(1) + '秒'}）`);
+      await pyTakeFiles(m.files);
+      if (!pyOut.childNodes.length) pyPrint('note', '（出力はありません）');
+    }
+  }
+  // Python が書き出したファイルを受け取る：文章はタブへ、画像は結果欄へ、その他は保存用リンク
+  async function pyTakeFiles(files) {
+    let opened = 0;
+    const note = (text, label, onclick) => {
+      const div = document.createElement('div');
+      div.className = 'note';
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.onclick = onclick;
+      div.append('📄 ', b, text);
+      pyAppend(div);
+    };
+    const link = (id) => () => { if (tabs.some((t) => t.id === id)) switchTab(id); };
+    for (const f of files) {
+      const existing = tabs.find((t) => t.id === pyPaths.get(f.path));
+      const image = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.exec(f.path);
+      const isText = f.bytes.length <= MAX_FILE_BYTES && !isProbablyBinary(f.bytes) && !/\.(zip|pdf|xlsx?|docx|pptx)$/i.test(f.path);
+      if (existing && isText) {
+        const text = decodeTextBytes(f.bytes).text;
+        if (text === tabContent(existing)) continue;
+        pushUndoForTab(existing);
+        setTabText(existing, text);
+        note(' を更新しました（そのタブの「元に戻す」で戻せます）', f.path, link(existing.id));
+      } else if (image && image[1].toLowerCase() !== 'svg') {
+        pyImage(f.bytes, f.path.split('/').pop(), 'image/' + image[1].toLowerCase().replace('jpg', 'jpeg'));
+      } else if (isText && opened < 20) {
+        const t = openTextAsTab(f.path, f.bytes, null);
+        t.savedHash = '-'; // まだどこにも保存していない
+        if (!await prepareLongLines(t)) { tabs = tabs.filter((x) => x !== t); continue; }
+        pyPaths.set(f.path, t.id);
+        opened++;
+        note(' を新しいタブに開きました', f.path, link(t.id));
+      } else {
+        const div = document.createElement('div');
+        const a = document.createElement('a');
+        a.href = pyUrl(f.bytes);
+        a.download = f.path.split('/').pop();
+        a.textContent = `${f.path} を保存`;
+        div.append('💾 ', a);
+        pyAppend(div);
+      }
+    }
+    if (files.length) { renderTabs(); updateHistoryButtons(); updateStatusBar(); scheduleSave(); }
+  }
+  pyRunBtn.addEventListener('click', () => {
+    if (!pyRunning) { runPython(); return; }
+    pyStopWorker();
+    pyPrint('note', '\n（停止しました）\n');
+    pyStatus.textContent = '停止しました';
+  });
+  document.getElementById('pyClear').addEventListener('click', pyClearOut);
+  document.getElementById('pySize').addEventListener('click', (e) => {
+    e.currentTarget.textContent = pyResult.classList.toggle('big') ? '縮める' : '広げる';
+  });
+  document.getElementById('pyClose').addEventListener('click', () => {
+    pyStopWorker();
+    pyClearOut();
+    pyOpen = false;
+    pyStatus.textContent = '';
+    syncPyBar();
+  });
+  pyInputRow.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+    if (!pyInputId || !sw) return;
+    sw.postMessage({ type: 'py-input', id: pyInputId, value: pyInput.value });
+    pyPrint('typed', pyInput.value + '\n');
+    pyAskInput(null);
+  });
+  document.addEventListener('keydown', (e) => {
+    const run = e.key === 'F5' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey;
+    if (!run || pyBar.classList.contains('hidden') || document.querySelector('.bk-overlay, .modal-backdrop:not(.hidden)')) return;
+    e.preventDefault();
+    runPython();
+  });
+
+  // ==========================================
   // 12.5 ファイル往復（開く／ZIP取込／上書き保存）
   // ==========================================
   const fileHandles = new Map(); // tabId -> FileSystemFileHandle（このセッションのみ）
@@ -10009,6 +10312,7 @@ ${AI_ASK_PLACEHOLDER}
     tab.encoding = encoding;
     tab.lineEnding = lineEnding;
     tab.savedHash = contentHash(text);
+    if (/\.py$/i.test(name) && !isMacroTab(tab)) tab.pyUntrusted = true;
     if (isMacroTab(tab)) tab.macroUntrusted = true; // 他人のマクロを勝手に動かさない（初回実行時に確認）
     tabs.push(tab);
     if (handle) fileHandles.set(tab.id, handle);
@@ -10333,6 +10637,7 @@ ${AI_ASK_PLACEHOLDER}
   // 14. ステータスバー・テーマ更新
   // ==========================================
   function updateStatusBar() {
+    syncPyBar();
     const val = editor.value;
     const pos = isSelectLocked && selectFocus !== null ? selectFocus : editor.selectionEnd;
     const { lineIdx, col } = getLineAndCol(val, pos);
@@ -10999,6 +11304,7 @@ ${AI_ASK_PLACEHOLDER}
       case 'lineNumbers': setLineNumbersVisible(!showLineNumbers); break;
       case 'wrap': toggleWordWrap(); break;
       case 'tableView': setTableView(!(tab && tab.viewMode === 'table')); break;
+      case 'python': runPython(); break;
       case 'macro': openMacroModal(); break;
       case 'htmlView': setHtmlView(!(tab && tab.viewMode === 'html')); break;
       case 'vertical': setVertical(!isVertical); break;

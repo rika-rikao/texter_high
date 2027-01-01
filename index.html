@@ -8,7 +8,7 @@
   <link rel="manifest" href="./manifest.json?v=20261220c" />
   <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=20261228a" />
+  <link rel="stylesheet" href="./style.css?v=20270101a" />
 </head>
 <body>
   <div id="app" class="app-container">
@@ -109,6 +109,7 @@
           <button type="button" class="menu-item" data-menu-action="wrap" id="menuWrap">文字列の折返し</button>
           <button type="button" class="menu-item" data-menu-action="tableView" id="menuTableView">表計算表示（CSV/TSV）</button>
           <button type="button" class="menu-item" data-menu-action="htmlView" id="menuHtmlView">HTMLプレビュー・ビジュアル編集（HTML/SVG）</button>
+          <button type="button" class="menu-item" data-menu-action="python" id="menuPython">Pythonを実行<span class="menu-key">F5</span></button>
           <button type="button" class="menu-item" data-menu-action="macro" id="menuMacro">マクロ（VBA風）…</button>
           <button type="button" class="menu-item" data-menu-action="vertical" id="menuVertical">縦書き</button>
           <button type="button" class="menu-item" data-menu-action="whitespace" id="menuWhitespace">空白・改行表示</button>
@@ -120,10 +121,10 @@
       <div class="menu" data-menu="help">
         <button type="button" class="menu-title">ヘルプ<span class="menu-accesskey">(H)</span></button>
         <div class="menu-dropdown hidden">
-          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2026-12-28a）</button>
+          <button type="button" class="menu-item" data-menu-action="about">CliPage について（2027-01-01a）</button>
         </div>
       </div>
-      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2026-12-28a</span>
+      <span class="menu-bar-title">CliPage</span><span id="appVersionLabel" class="app-version-label" title="現在のバージョン">2027-01-01a</span>
     </nav>
 
     <!-- タブバー -->
@@ -263,6 +264,24 @@
       <span class="pinned-line-pin">📌</span><span id="pinnedLineNum" class="pinned-line-num"></span><span id="pinnedLineText" class="pinned-line-text"></span>
       <button type="button" id="pinnedLineClose" class="pinned-line-close" title="固定を解除">✕</button>
     </div>
+
+    <!-- Python 実行（.py タブ）：操作は上、結果は下 -->
+    <div id="pyBar" class="py-bar hidden">
+      <button type="button" id="pyRun" class="py-run" title="実行（F5）">▶ 実行</button>
+      <span id="pyStatus" class="py-status" aria-live="polite"></span>
+      <span id="pyTools" class="py-tools hidden">
+        <button type="button" id="pyClear">消去</button>
+        <button type="button" id="pySize">広げる</button>
+        <button type="button" id="pyClose" title="結果を閉じる（Python が使っていたメモリも空けます）">閉じる</button>
+      </span>
+    </div>
+    <section id="pyResult" class="py-result hidden" aria-label="Python の実行結果">
+      <div id="pyOut" class="py-out" tabindex="0"></div>
+      <form id="pyInputRow" class="py-input hidden">
+        <input id="pyInput" type="text" autocomplete="off" autocapitalize="off" placeholder="input() への入力" aria-label="input() への入力" />
+        <button type="submit">送信</button>
+      </form>
+    </section>
 
     <main class="editor-wrapper" id="editorWrapper">
       <div id="lineGutter" class="line-gutter" aria-hidden="true"><div id="lineGutterInner" class="line-gutter-inner"></div></div>
@@ -581,7 +600,7 @@
         <button id="btnCloseAboutModal" class="icon-btn" aria-label="閉じる">✕</button>
       </div>
       <div class="modal-body">
-        <p class="about-version">バージョン <strong id="aboutVersion">2026-12-28a</strong></p>
+        <p class="about-version">バージョン <strong id="aboutVersion">2027-01-01a</strong></p>
         <p class="save-note">CliPage（クリッページ）は、スマホ用テキスト＆表計算エディタです。ファイル／ZIPの往復、CSV/TSVの表計算表示、縦書きに対応します。画面右上の表示でも、現在のバージョンを確認できます。</p>
         <div class="modal-actions">
           <button id="btnReloadApp" type="button" class="action-btn">更新を確認して再読み込み</button>
@@ -591,7 +610,7 @@
     </div>
   </div>
 
-  <script src="./book-kit.js?v=20261228a"></script>
-  <script src="./app.js?v=20261228a"></script>
+  <script src="./book-kit.js?v=20270101a"></script>
+  <script src="./app.js?v=20270101a"></script>
 </body>
 </html>
